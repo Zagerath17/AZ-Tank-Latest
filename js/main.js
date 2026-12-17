@@ -9,7 +9,6 @@ import { initOnline } from "./online.js";
 import { initGame } from "./game.js";
 import { sfx, startMusic } from "./audio.js";
 import { initSocial, setStatus, getAccount } from "./social.js";
-import { initDuel } from "./duel.js";
 import { initChat } from "./chat.js";
 
 // True while a match is running — screen hops (e.g. Settings mid-game)
@@ -72,6 +71,15 @@ export function showScreen(id) {
 /* ---------- toast ---------- */
 
 let toastTimer = null;
+
+// Escape text for innerHTML. Player names come from Brothers Arcade
+// accounts now and may contain any character, so every name that is
+// written into markup goes through this.
+export function esc(s) {
+  return String(s ?? "").replace(/[&<>"'`]/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" }[c]
+  ));
+}
 
 export function toast(msg, ms = 3000) {
   const el = document.getElementById("toast");
@@ -254,7 +262,6 @@ initOnline();
 initGame();
 startTankIconHydration();
 initSocial();
-initDuel();
 initChat();
 
 // Push-to-talk: hold the bound key to open the mic (ignored when

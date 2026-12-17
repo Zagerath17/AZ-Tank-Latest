@@ -21,7 +21,7 @@
 import { onEnter, toast, showScreen } from "./main.js";
 import {
   SKINS, SHOP_SKINS, FAMILY_ORDER, FAMILY_LABEL, DEFAULT_SKIN,
-  skinFinish, skinUnlocked, lockReason, requirements, isMaterialSkin,
+  skinFinish, skinUnlocked, lockReason, requirements,
   PATTERNS, SHOP_PATTERNS, DEFAULT_PATTERN, patternColors,
 } from "./skins.js";
 import {
@@ -32,7 +32,7 @@ import { finishSwatchCanvas } from "./tanksprite.js";
 import { materialTile } from "./material.js";
 import {
   UPGRADE_TREE, MAX_SKILL_POINTS, RESET_COST, TOTAL_RANKS,
-  ranksIn, pointsSpent, pointsLeft, canRank, xpForLevel,
+  ranksIn, pointsSpent, pointsLeft, canRank, xpForLevel, XP_PER_KILL,
 } from "./upgrades.js";
 import {
   getXp, getLevel, getLevelInfo, getUpgrades, getSkillPointsLeft,
@@ -157,16 +157,11 @@ function renderColours() {
     }))
     .filter((g) => g.ids.length);
 
-  const materialIds = SHOP_SKINS.filter((id) => isMaterialSkin(id));
-  if (materialIds.length) {
-    groups.push({ fam: "material", label: "Materials", ids: materialIds, material: true });
-  }
-
   host.innerHTML = groups.map((g) => {
     const ownedN = g.ids.filter((id) => ownsSkin(id)).length;
     const note = `${ownedN}/${g.ids.length} owned`;
     return `
-      <section class="shop-group ${g.material ? "shop-group-material" : ""}">
+      <section class="shop-group">
         <h3 class="shop-group-head">
           <span>${g.label}</span>
           <span class="shop-group-note">${note}</span>
@@ -474,7 +469,7 @@ function renderUpgrades() {
     <p class="shop-rank">
       ${level >= MAX_SKILL_POINTS
         ? `All ${MAX_SKILL_POINTS} skill points earned — ${spent} of them spent across ${TOTAL_RANKS} possible ranks.`
-        : `A skill point per level to level ${MAX_SKILL_POINTS}. XP comes from 1v1: 10 a kill, 25 a win.`}
+        : `A skill point per level to level ${MAX_SKILL_POINTS}. XP comes from player kills in custom lobbies: ${XP_PER_KILL} a kill.`}
     </p>
     <div class="up-reset-line">
       <button class="btn btn-small" id="up-reset" ${spent && tags >= RESET_COST ? "" : "disabled"}>

@@ -23,21 +23,21 @@
 // Colors come from join order. Max MAX_PLAYERS tanks (bots count).
 // ================================================================
 
-import { onEnter, showScreen, toast, COLORS, COLOR_NAMES, tankSVG, paintVar } from "./main.js";
+import { onEnter, showScreen, toast, COLORS, COLOR_NAMES, tankSVG, paintVar, esc } from "./main.js";
 import { SKINS, BOT_SKINS, DEFAULT_SKIN } from "./skins.js";
 import { sanitize as sanitizeUpgrades } from "./upgrades.js";
 import { firebaseConfig, isConfigured } from "./firebase-config.js";
 import { WEAPON_TYPES, WEAPON_LABEL } from "./weapons.js";
-import { startOnlineGame, onlineLobbyUpdate, stopGame, getMatchStats, GEAR_CAP_LIMIT } from "./game.js";
+import { startOnlineGame, onlineLobbyUpdate, stopGame, GEAR_CAP_LIMIT } from "./game.js";
 import * as social from "./social.js";
-import { showVersus, recordResult } from "./versus.js";
-import { showMatchResults } from "./results.js";
+import { showVersus } from "./versus.js";
+import { XP_PER_KILL } from "./upgrades.js";
 import { startChat, stopChat, updateChatColors } from "./chat.js";
 import { AI_LEVELS } from "./ai.js";
 
 const FB_VERSION = "10.12.2";
-// A custom lobby holds up to eight tanks (bots count). 1v1 matchmaking
-// makes a lobby of 2; this is the ceiling for everything else, and
+// A custom lobby holds up to eight tanks (bots count). This is the
+// ceiling, and
 // social.js gates its invites on the same number so the two can't
 // drift apart.
 export const MAX_PLAYERS = 8;
@@ -216,38 +216,6 @@ function sortPlayers(players) {
   );
 }
 
-// Matchmade lobbies are made by the 1v1 matchmaker, never by hand: the
-// maker becomes host, and the match auto-starts once everyone's in.
-export async function createMatchLobby(expect) {
-  const f = await ensureFirebase();
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const code = String(Math.floor(1000 + Math.random() * 9000));
-    const lobbyRef = f.ref(f.db, `lobbies/${code}`);
-    const existing = await f.get(lobbyRef);
-    if (existing.exists()) continue;
-    await f.set(lobbyRef, {
-      createdAt: f.serverTimestamp(),
-      hostId: myId(),
-      state: "waiting",
-      matched: true,   // came from the queue, not from a shared code
-      expect,
-      players: { [myId()]: {
-        joinedAt: f.serverTimestamp(),
-        name: social.getAccount()?.name ?? null,
-        ukey: social.getAccount()?.key ?? null,
-        color: social.getSkin(), // the paint you bought and equipped
-        pattern: social.getPattern(),
-        patColors: social.getPatternColors(),
-        upgrades: social.getUpgrades(),
-        level: social.getLevel(),
-      } },
-    });
-    await enterLobby(code, { matched: true });
-    return code;
-  }
-  throw new Error("Couldn't find a free lobby code.");
-}
-
 // What the social layer needs to know about my current lobby.
 // Push my CURRENT paint to the lobby I'm sitting in.
 //
@@ -416,19 +384,12 @@ export async function joinLobby(code) {
       level: social.getLevel(),
     });
   }
-  await enterLobby(code, { matched: !!lobby.matched });
+  await enterLobby(code);
 }
 
 /* ---------- lobby lifecycle ---------- */
 
-// `opts.matched` — a lobby that came out of the 1v1 queue must NOT drop
-// you on the custom lobby screen. Both flows share this plumbing, and
-// it used to show the lobby UI unconditionally, so being matchmade
-// dumped you into what looked like a custom lobby sitting with your
-// opponent. A matchmade lobby instead stays put (the 1v1 screen already
-// reads "match found") until the snapshot handler moves everyone to the
-// versus card and then into the match.
-async function enterLobby(code, opts = {}) {
+async function enterLobby(code) {
   const f = await ensureFirebase();
 
   const lobbyRef = f.ref(f.db, `lobbies/${code}`);
@@ -442,14 +403,14 @@ async function enterLobby(code, opts = {}) {
   // data immediately on attach, and every callback checks `current`.
   current = {
     code, lobbyRef, playerRef, disc, unsub: () => {},
-    inGame: false, playersCache: {}, matched: !!opts.matched,
+    inGame: false, playersCache: {},
   };
   current.unsub = subscribeLobby(f, code, () => {
     stopGame();
     toast("Lost connection to the lobby.");
     exitToOnline();
   });
-  if (!opts.matched) showScreen("screen-lobby");
+  showScreen("screen-lobby");
 }
 
 function exitToOnline() {
@@ -468,40 +429,8 @@ async function leaveLobby() {
   if (current?.versusCountdown) clearInterval(current.versusCountdown);
   const c = current;
 
-  // ABANDONING A 1v1: there's no rating to dock any more, but walking
-  // out is still a loss, so the head-to-head record books it as 0:3 and
-  // my damage/kill ledger is published so the player who stayed sees a
-  // complete results screen rather than half a match. Computed BEFORE I
-  // remove myself, best-effort.
-  if (c && c.matched && !c.matchSettled && c.inGame && c.matchInfo) {
-    c.matchSettled = true;
-    const acc = social.getAccount();
-    const me = acc ? c.matchInfo.find((r) => r.key === acc.key) : null;
-    if (me) {
-      const abortStats = getMatchStats(); // grab before stopGame() clears S
-      const merged = c.matchInfo.map((r) => ({
-        ...r,
-        score: r.key === acc.key ? 0 : 3,
-      }));
-      recordResult(merged.map((m) => ({ id: m.id, key: m.key, score: m.score })))
-        .catch(() => {})
-        .then(async () => {
-          try {
-            const f = await ensureFirebase();
-            const stats = abortStats;
-            if (!stats) return;
-            await f.update(f.ref(f.db), {
-              [`lobbies/${c.code}/damageLog/${stats.myId}`]: stats.dmgBy ?? {},
-              [`lobbies/${c.code}/killLog/${stats.myId}`]: stats.killsBy ?? {},
-            });
-          } catch (e) { /* best-effort */ }
-        });
-      toast("Abandoned a 1v1 — counted as a loss.", 5000);
-    }
-  }
-
   stopGame(); // no-op if we weren't mid-match
-  const dest = c?.matched ? "screen-duel" : "screen-online";
+  const dest = "screen-online";
   if (!c) { showScreen(dest); return; }
 
   gcReset();
@@ -600,8 +529,6 @@ function renderLobbyCode(code, lobby) {
   // a later render didn't run the host never got it back. That is the
   // failure mode where the host simply has no hide button.
   const host = lobby ? lobby.hostId === myId() : !!current?.isHost;
-  // Matchmade 1v1 lobbies have no code worth hiding.
-  const matched = !!(lobby ?? current?.lastLobby)?.matched;
 
   const el = document.getElementById("lobby-code");
   if (el) el.textContent = hidden ? "••••" : (code ?? "····");
@@ -616,7 +543,7 @@ function renderLobbyCode(code, lobby) {
   const btn = document.getElementById("lobby-hide");
   if (btn) {
     btn.textContent = hidden ? "SHOW CODE" : "HIDE CODE";
-    btn.hidden = !host || matched;      // host of a custom lobby only
+    btn.hidden = !host;                 // the host only
   }
   // The host keeps Copy either way (they know their own code); everyone
   // else loses it while the code is hidden, or hiding would be pointless.
@@ -701,8 +628,7 @@ function settingsToOpts(lobby) {
 function renderSettings(lobby, isHost) {
   const panel = document.getElementById("lobby-settings");
   if (!panel) return;
-  // Matchmade lobbies use fixed competitive rules — no knobs.
-  panel.hidden = !isHost || !!lobby.matched;
+  panel.hidden = !isHost;
   if (panel.hidden) return;
   const s = readSettings(lobby);
   // Remember whatever the host currently has set, so their next lobby
@@ -959,13 +885,6 @@ function handleSnapshot(code, snap) {
     write("hostId", me);
   }
 
-  if (lobby.state === "cancelled") {
-    toast("A player never arrived — match cancelled. Queue again!");
-    leaveLobby();
-    showScreen("screen-duel");
-    return;
-  }
-
   if (current.inGame && lobby.state !== "starting") {
     // The host ended the match — everyone regroups in the lobby.
     stopGame();
@@ -982,13 +901,10 @@ function handleSnapshot(code, snap) {
     } else if (!current.inGame && current.versusShown) {
       maybeBeginFromReady(code, lobby);
     } else if (current.inGame) {
-      if (humans.length === 1 && humans[0][0] === me && !lobby.matched) {
-        // Casual: alone with bots → back to the lobby.
+      if (humans.length === 1 && humans[0][0] === me) {
+        // Alone with bots → back to the lobby.
         returnToLobbySolo(entries);
       } else {
-        // A matchmade 1v1 stays in-match even when the opponent bails —
-        // onlineLobbyUpdate turns that into an automatic 3:0 win and
-        // the results screen follows.
         onlineLobbyUpdate(lobby);
       }
     }
@@ -1059,10 +975,9 @@ function enterVersus(code, lobby) {
   const roster = entries.slice(0, MAX_PLAYERS).map(([id, p]) => ({
     id, name: p.name ?? null, color: resolved[id], ukey: p.ukey ?? null, bot: p.bot ?? null,
     pattern: p.bot ? "solid" : (p.pattern ?? "solid"),
-    patColors: p.bot ? [] : (Array.isArray(p.patColors) ? p.patColors : []),
+    patColors: p.bot ? [] : (Array.isArray(p.patColors) ? p.patColors.filter((c) => SKINS[c] && !SKINS[c].reserved) : []),
   }));
-  showVersus(roster, me, current?.playersCache ?? [], !!lobby.matched,
-    lobby.matched ? true : lobby.settings?.upgrades !== false);
+  showVersus(roster, me, lobby.settings?.upgrades !== false);
   showScreen("screen-versus");
 
   // Announce readiness (informational — the shared clock, not this
@@ -1105,6 +1020,26 @@ function maybeBeginFromReady(code, lobby) {
   }
 }
 
+// Pay one lobby kill: one tag (the shop's currency) and XP_PER_KILL XP,
+// to whoever is signed in on this device. Lobbies don't end in a
+// results screen, so the reward lands the moment the kill is known and
+// a short note says so; levelling up says that too.
+function payKill() {
+  if (!social.getAccount()) return;
+  Promise.all([social.awardTags(1), social.awardXp(XP_PER_KILL)])
+    .then(([, xp]) => {
+      const lv = xp?.levels?.[xp.levels.length - 1];
+      if (lv) {
+        toast(lv.point
+          ? `+1 💀  +${XP_PER_KILL} XP · LEVEL ${lv.level} — skill point earned!`
+          : `+1 💀  +${XP_PER_KILL} XP · LEVEL ${lv.level}!`, 3200);
+      } else {
+        toast(`+1 💀  +${XP_PER_KILL} XP`, 1600);
+      }
+    })
+    .catch(() => { /* best-effort — never interrupt the match */ });
+}
+
 function beginOnlineGame(code, lobby) {
   if (current.versusPoll) { clearTimeout(current.versusPoll); current.versusPoll = 0; }
   if (current.versusCountdown) { clearInterval(current.versusCountdown); current.versusCountdown = 0; }
@@ -1118,7 +1053,7 @@ function beginOnlineGame(code, lobby) {
       // Patterns ride along so remote tanks show the same two-tone look.
       // Bots always run solid.
       pattern: p.bot ? "solid" : (p.pattern ?? "solid"),
-      patColors: p.bot ? [] : (Array.isArray(p.patColors) ? p.patColors : []),
+      patColors: p.bot ? [] : (Array.isArray(p.patColors) ? p.patColors.filter((c) => SKINS[c] && !SKINS[c].reserved) : []),
       // Each player's own upgrade allocation, sanitised against the
       // level they claim. It arrives over the network, so it is never
       // trusted as sent: sanitize() pares anything beyond what that
@@ -1136,76 +1071,24 @@ function beginOnlineGame(code, lobby) {
   current.inGame = true;
   social.setStatus("round");
 
-  // Everyone in a matchmade lobby is on their own — there are no teams
-  // any more, so nothing here has to resolve team paint or work out
-  // whose side someone is on.
-  const matchInfo = lobby.matched
-    ? entries.slice(0, MAX_PLAYERS).map(([id, p]) => ({
-        id,
-        key: p.ukey ?? null,
-        name: p.name ?? p.ukey ?? "Player",
-      }))
-    : null;
-
-  // Remember the match context so leaving mid-fight can still book the
-  // loss. matchSettled flips true the moment the result is decided
-  // normally, so leaveLobby won't double-book it.
-  if (current) {
-    current.matched = !!lobby.matched;
-    current.matchInfo = matchInfo;
-    current.matchSettled = false;
-  }
-
   const setOpts = settingsToOpts(lobby);
   startOnlineGame({
-    duel: !!lobby.matched,
-    // A matchmade 1v1 always runs upgrades; a custom lobby runs them
-    // only if the host switched them on.
-    upgradesOn: lobby.matched ? true : lobby.settings?.upgrades !== false,
+    // Skill-point upgrades run only if the host switched them on.
+    upgradesOn: lobby.settings?.upgrades !== false,
     serverNow, // shared match clock (device clock + Firebase offset)
-    // Custom lobbies honour the host's panel; a matchmade 1v1 uses the
-    // fixed competitive rules and ignores it.
-    sizePool: lobby.matched ? null : setOpts.sizePool,
-    gearPool: lobby.matched ? null : setOpts.gearPool,
-    gearMax: lobby.matched ? null : setOpts.gearMax,
-    zone: lobby.matched ? undefined : setOpts.zone,
-    zonePeriod: lobby.matched ? undefined : setOpts.zonePeriod,
-    winTarget: lobby.matched ? 3 : null, // 1v1: first to 3
-    casualPlayers: !lobby.matched ? entries.slice(0, MAX_PLAYERS).map(([id, p]) => ({
+    // Custom lobbies honour the host's settings panel.
+    sizePool: setOpts.sizePool,
+    gearPool: setOpts.gearPool,
+    gearMax: setOpts.gearMax,
+    zone: setOpts.zone,
+    zonePeriod: setOpts.zonePeriod,
+    casualPlayers: entries.slice(0, MAX_PLAYERS).map(([id, p]) => ({
       id, key: p.ukey ?? null,
-    })) : null,
-    onDuelEnd: (placements, myStats = null) => {
-      if (!matchInfo) return;
-      if (current) current.matchSettled = true; // decided normally
-      const look = (id) => roster.find((r) => r.id === id) ?? {};
-      const merged = placements.map((pl) => ({
-        ...(matchInfo.find((r) => r.id === pl.id) ?? { key: null }),
-        color: look(pl.id).color ?? DEFAULT_SKIN,
-        pattern: look(pl.id).pattern ?? "solid",
-        patColors: look(pl.id).patColors ?? [],
-        score: pl.score,
-      }));
-      const savedCode = code;
-      const myKey = social.getAccount()?.key ?? null;
-      (async () => {
-        await recordResult(merged.map((m) => ({ id: m.id, key: m.key, score: m.score })))
-          .catch(() => {});
-        // Publish my damage/kill ledger so every finisher's results
-        // screen can total the match up — a kill is only ever known on
-        // the victim's own client.
-        try {
-          const f = await ensureFirebase();
-          if (myStats) {
-            await f.update(f.ref(f.db), {
-              [`lobbies/${savedCode}/damageLog/${myStats.myId}`]: myStats.dmgBy ?? {},
-              [`lobbies/${savedCode}/killLog/${myStats.myId}`]: myStats.killsBy ?? {},
-            });
-          }
-        } catch (e) { /* results are best-effort */ }
-        showMatchResults(savedCode, merged, myKey,
-          () => { leaveLobby(); showScreen("screen-duel"); });
-      })();
-    },
+    })),
+    // A kill of another PLAYER (never a bot) pays one tag and XP to the
+    // signed-in account straight away. game.js calls this exactly once
+    // per death, on the killer's own client.
+    onKill: () => payKill(),
     roundN: lobby.round.n,
     seed: lobby.round.seed,
     myId: me,
@@ -1266,10 +1149,8 @@ function beginOnlineGame(code, lobby) {
       fb.update(current.lobbyRef, updates).catch(() => {});
     },
     onExit: () => {
-      // 1v1: exiting is an ABANDON — always leave (host included), so
-      // the penalty path in leaveLobby runs. Casual: the host resets
-      // the lobby for everyone; others just leave.
-      if (!lobby.matched && current?.isHost) endMatchForAll();
+      // The host resets the lobby for everyone; others just leave.
+      if (current?.isHost) endMatchForAll();
       else leaveLobby();
     },
   });
@@ -1289,29 +1170,10 @@ function renderLobby(code, lobby) {
   renderLobbyCode(code, lobby);
   social.setStatus("lobby", code);
 
-  // Host with room (and an account) can beckon friends in — but
-  // matchmade lobbies: no invites, no bots, auto-start.
+  // Host with room (and an account) can beckon friends in.
   const socialBtn = document.getElementById("lobby-social");
-  socialBtn.hidden = !(isHost && social.getAccount()) || !!lobby.matched;
+  socialBtn.hidden = !(isHost && social.getAccount());
   renderSettings(lobby, isHost);
-  if (lobby.matched) {
-    document.getElementById("lobby-start").hidden = true;
-    if (isHost && lobby.state === "waiting") {
-      const count = Object.keys(lobby.players ?? {}).length;
-      const age = Date.now() - (lobby.createdAt ?? Date.now());
-      if (count >= (lobby.expect ?? 4)) {
-        startMatch().catch(() => {}); // strict size — no short-handed starts
-      } else if (age > 40000) {
-        write("state", "cancelled"); // a no-show — everyone re-queues
-      } else if (!current.matchTimer) {
-        current.matchTimer = setTimeout(() => {
-          current.matchTimer = 0;
-          if (current?.lastLobby) renderLobby(current.code, current.lastLobby);
-        }, 4000);
-      }
-    }
-  }
-
   const myIndex = entries.findIndex(([id]) => id === me);
   if (myIndex === -1) { toast("You were removed from the lobby."); exitToOnline(); return; }
   if (myIndex >= MAX_PLAYERS) { toast(`Lobby is full — ${MAX_PLAYERS} tanks max.`); leaveLobby(); return; }
@@ -1336,7 +1198,7 @@ function renderLobby(code, lobby) {
   // so changing it while sitting in one updated the Shop preview and
   // nothing else. Fold it in BEFORE colours are resolved — done after,
   // the resolve below immediately wrote the old colour back over it.
-  if (!lobby.matched) {
+  {
     const worn = social.getSkin();
     const meRow = (lobby.players ?? {})[me];
     if (worn && meRow && !meRow.bot && meRow.color !== worn) {
@@ -1353,18 +1215,17 @@ function renderLobby(code, lobby) {
 
   // My color choice lost a conflict (or was never set)? Adopt the
   // resolved one so the database matches what everyone sees.
-  // Spin up casual text chat once (not in matchmade lobbies).
-  if (!lobby.matched && !current.chatOn) {
+  // Spin up the lobby text chat once.
+  if (!current.chatOn) {
     current.chatOn = true;
     startChat(code, resolved[me]);
   }
-  // Keep the chat panel visible only for casual lobbies.
   const chatWrap = document.getElementById("lobby-chat");
-  if (chatWrap) chatWrap.hidden = !!lobby.matched;
+  if (chatWrap) chatWrap.hidden = false;
 
   // Feed every player's CURRENT color to the chat so old lines recolor
   // live when someone changes paint.
-  if (!lobby.matched) {
+  {
     const colorMap = {};
     for (const [id, p] of entries) colorMap[id] = resolved[id] ?? p.color ?? DEFAULT_SKIN;
     updateChatColors(colorMap);
@@ -1372,7 +1233,7 @@ function renderLobby(code, lobby) {
 
   const mine = entries.find(([id]) => id === me);
   // Keep the color our outgoing chat lines are stamped with in sync.
-  if (!lobby.matched) window.__myLobbyColor = resolved[me] ?? window.__myLobbyColor;
+  window.__myLobbyColor = resolved[me] ?? window.__myLobbyColor;
   if (mine && !mine[1].bot && mine[1].color !== resolved[me]) {
     if (mine[1].color) toast(`That paint was taken — you're ${COLOR_NAMES[resolved[me]]} now.`);
     write(`players/${me}/color`, resolved[me]);
@@ -1410,7 +1271,7 @@ function renderLobby(code, lobby) {
     return `
       <li class="lobby-row" style="${paintVar(color)}">
         ${tankSVG({ color, pattern: p.pattern, patColors: p.patColors })}
-        <span class="lobby-name">${p.name ?? COLOR_NAMES[color]}</span>
+        <span class="lobby-name">${esc(p.name ?? COLOR_NAMES[color])}</span>
         <span class="row-end">${id === lobby.hostId ? '<span class="chip">HOST</span>' : ""}</span>
       </li>`;
   }).join("");
@@ -1463,7 +1324,6 @@ export function syncLobbyPaint() {
   if (!current || !current.lastLobby) return;
   const me = myId();
   const lob = current.lastLobby;
-  if (lob.matched) return;
   const worn = social.getSkin();
   const row = (lob.players ?? {})[me];
   if (worn && row && !row.bot && row.color !== worn) {

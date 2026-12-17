@@ -14,7 +14,8 @@
 // a build rather than eventually owning everything. There are 41 ranks
 // on offer and only 10 points, so every allocation costs something.
 //
-// XP comes from 1v1 only: 10 per kill, 25 for a match win. Level 1 is
+// XP comes from killing other players in custom lobbies: XP_PER_KILL
+// each (bot kills pay nothing). Level 1 is
 // 100 XP and each level after costs 50% more. Levels 1–10 each pay a
 // skill point; past that levelling is pure prestige, to level 100.
 // ================================================================

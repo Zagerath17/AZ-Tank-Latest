@@ -44,26 +44,14 @@ import { SUN } from "./scene.js";
 //   dome   — how domed the casting is, which sets how far the
 //            reflection sweeps across it as the tank turns.
 const MATERIALS = {
-  // F0 is the measured reflectance of the real metal, not the swatch
-  // colour — that is what makes gold look like gold rather than a
-  // yellow-painted mirror. Roughness separates them further: cast
-  // bronze is satin, silver is a near-mirror, platinum is greyer and
-  // softer than silver, gold sits between.
-  bronze:   { metal: 1, rough: 0.34, envMul: 1.10, dome: 0.84, f0: [0.955, 0.638, 0.538] },
-  silver:   { metal: 1, rough: 0.045, envMul: 1.70, dome: 0.88, f0: [0.972, 0.960, 0.915] },
-  gold:     { metal: 1, rough: 0.13,  envMul: 1.55, dome: 0.86, f0: [1.000, 0.766, 0.336] },
-  platinum: { metal: 1, rough: 0.23, envMul: 1.28, dome: 0.84, f0: [0.679, 0.642, 0.588] },
+  // The special colours (metals and stones) were removed from the
+  // game; only ordinary paint remains. The shading code below still
+  // handles metal/stone parameters, it just has no presets using them.
   // Every OTHER paint in the game. Not a conductor — pigment under a
   // clear coat — so it keeps a full diffuse response and only picks up
   // a soft sheen and a single sun highlight. Enough to sit in the same
   // light as the concrete and the brickwork without turning chrome.
   flat:     { metal: 0.30, rough: 0.34, envMul: 1.00, dome: 0.78, coat: 1 },
-  // The stones are dielectrics: light enters, is absorbed on the way
-  // through, and returns carrying the stone's own colour.
-  diamond:  { metal: 0, rough: 0.02, ior: 2.42, envMul: 2.4, dome: 0.90,
-              absorb: [0.05, 0.04, 0.02], body: 0.42 },
-  ruby:     { metal: 0, rough: 0.05, ior: 1.77, envMul: 1.20, dome: 0.88,
-              absorb: [0.05, 1.9, 1.5], body: 1.8 },
 };
 
 export const FINISHES = [...Object.keys(MATERIALS)];

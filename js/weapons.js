@@ -59,8 +59,8 @@ export const BARRELS = {
 
 // Tunables (speeds/radii are multipliers of the normal bullet).
 export const LASER = {
-  previewBounces: 4, // aiming line reflects this many times
-  shotBounces: 7,    // the fired beam reflects this many times
+  previewBounces: 3, // aiming (guide) line reflects this many times (was 4)
+  shotBounces: 5,    // the fired beam reflects this many times (was 7)
   width: 0.9,        // beam half-thickness, × bullet radius
   beamSpeed: 9500,   // px/s — you can SEE it travel, but barely
   flashMs: 320,
@@ -110,8 +110,8 @@ export const HEAL = {
 // Any tank inside moves 20% slower. Dries up after a while.
 export const MUD = {
   radiusCells: 0.55,
-  slow: 0.3,          // 70% slow-down
-  lifeMs: 30000,
+  slow: 0.2,          // 80% slow-down (was 70%; +10 points)
+  lifeMs: 36000,      // 36 s (was 30 s; +20%)
 };
 
 // Mortar: indirect fire. The shot is aimed at the mouse, snapped to

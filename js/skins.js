@@ -12,10 +12,10 @@
 //   red → dark red → light red → pastel red → neon red
 //
 // Red is yours from the start, so dark red is open immediately; blue
-// has to be bought before dark blue is, and so on down each hue. A
-// SPECIAL (the materials) unlocks once you own every colour in its
-// family, and Ruby — the last thing in the shop — once you own every
-// other colour in the game.
+// has to be bought before dark blue is, and so on down each hue.
+//
+// The special colours (the bronze/silver/gold/platinum/diamond/ruby
+// materials) were removed: every paint is a plain colour now.
 // ================================================================
 
 // The families, weakest first. Position in this list IS the
@@ -126,42 +126,6 @@ export const SKINS = {
   monoCharcoal: { name: "Charcoal", hex: "#43474d", cost: 60, finish: "flat", fam: "mono", hue: "indigo" },
   monoOnyx: { name: "Onyx", hex: "#2b2f36", cost: 60, finish: "flat", fam: "mono", hue: "violet" },
 
-  // ---- THE MATERIALS ------------------------------------------------
-  // One per family, unlocked by completing that family. These aren't
-  // colours with an effect painted on top — the tank is MADE of the
-  // stuff, and the renderer shades each one the way the real material
-  // behaves under a fixed light (see material.js). `special` names the
-  // family that opens it.
-  bronze: {
-    name: "Bronze", hex: "#cd7f32", cost: 50,
-    finish: "bronze", fam: "material", special: "base",
-  },
-  silver: {
-    name: "Silver", hex: "#c4c9ce", cost: 100,
-    finish: "silver", fam: "material", special: "dark",
-  },
-  gold: {
-    name: "Gold", hex: "#d4af37", cost: 150,
-    finish: "gold", fam: "material", special: "light",
-  },
-  platinum: {
-    name: "Platinum", hex: "#d3d7da", cost: 200,
-    finish: "platinum", fam: "material", special: "pastel",
-  },
-  diamond: {
-    name: "Diamond", hex: "#dff1fb", cost: 250,
-    finish: "diamond", fam: "material", special: "neon",
-  },
-
-  // ---- RUBY: the reward for finishing the greyscale shelf, which is
-  // itself the end of every hue's chain — so it still sits at the very
-  // bottom of the shop, just earned the same way as the other five
-  // rather than by a rule of its own.
-  ruby: {
-    name: "Ruby", hex: "#b0132b", cost: 500,
-    finish: "ruby", fam: "material", special: "mono",
-  },
-
   // ---- reserved: the Impossible bot's paint, not for sale ----
   // The Impossible bot's paint, never sold. Pushed darker now that the
   // greyscale shelf ends in Onyx: at #20242e the two were within a
@@ -174,8 +138,7 @@ export const SKINS = {
 // Everything the shop lists, in catalogue order.
 export const SHOP_SKINS = Object.keys(SKINS).filter((id) => !SKINS[id].reserved);
 
-// Bots take a randomized PRIMARY colour — never a material, never a
-// tinted variant, and (see freeBotSkin) never a colour a player wears.
+// Bots take a randomized PRIMARY colour — never a tinted variant, and (see freeBotSkin) never a colour a player wears.
 export const BOT_SKINS = SHOP_SKINS.filter((id) => SKINS[id].fam === "base");
 
 // Free paint: no price, so it's owned from the moment you have an
@@ -183,10 +146,6 @@ export const BOT_SKINS = SHOP_SKINS.filter((id) => SKINS[id].fam === "base");
 export function isFreeSkin(id) {
   const s = SKINS[id];
   return !!s && !s.reserved && (s.cost ?? 0) === 0;
-}
-
-export function isMaterialSkin(id) {
-  return (SKINS[id] ?? {}).fam === "material";
 }
 
 export function skinHex(id) {

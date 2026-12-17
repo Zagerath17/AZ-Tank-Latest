@@ -83,8 +83,8 @@ const GEAR_EVERY_JITTER = 2500;
 const GEAR_SPREAD_MIN = CELL * 2.2; // crates keep this far apart when they can
 
 // ---- Closing zone ----
-const ZONE_FIRST_MS = 30000;   // first layer claimed 30 s in (1v1)
-const ZONE_PERIOD = 30000;     // a new layer every 30 s thereafter (1v1)
+const ZONE_FIRST_MS = 30000;   // first layer claimed 30 s in
+const ZONE_PERIOD = 30000;     // default gap between layers
 const ZONE_WARN_MS = 5000;     // a layer blinks this long before it turns red
 export const ZONE_MIN_PERIOD = 10000; // custom-lobby clamp: fastest zone
 export const ZONE_MAX_PERIOD = 60000; // custom-lobby clamp: slowest zone
@@ -362,9 +362,7 @@ function opts_toState(o) {
     sendPickup: o.sendPickup,
     sendGun: o.sendGun,
     onExit: o.onExit,
-    duel: o.duel,
     upgradesOn: o.upgradesOn,
-    winTarget: o.winTarget,
     serverNow: o.serverNow,
     gearPool: o.gearPool,
     gearMax: o.gearMax,
@@ -372,7 +370,7 @@ function opts_toState(o) {
     zone: o.zone,
     zonePeriod: o.zonePeriod,
     teams: o.teams,
-    onDuelEnd: o.onDuelEnd,
+    onKill: o.onKill,
     casualPlayers: o.casualPlayers,
   };
 }
@@ -396,10 +394,6 @@ export function stopGame() {
   S = null;
 }
 
-// My tanks' received-damage ledger (attacker → total), for reporting.
-export function getMatchStats() {
-  return S ? { dmgBy: S.dmgBy ?? {}, killsBy: S.killsBy ?? {}, myId: S.myId } : null;
-}
 
 // Called by online.js with the full lobby on every snapshot mid-match.
 export function onlineLobbyUpdate(lobby) {
@@ -486,6 +480,9 @@ export function onlineLobbyUpdate(lobby) {
         // resolved on the victim's machine.
         if (p.deadBy && S.myId && p.deadBy === S.myId) {
           registerKill(S.myId, performance.now());
+          // A PLAYER kill pays out (tags + XP). Bots never do, so a lobby
+          // full of easy bots can't be farmed.
+          if (!t.bot) S.onKill?.(t.id);
         }
       }
     }
@@ -602,22 +599,6 @@ export function onlineLobbyUpdate(lobby) {
     }
   }
 
-  // Walking out of a live 1v1 hands the match to whoever stayed: my
-  // only opponent bailed → I take it as a 3:0 win. (Their own client
-  // books the matching 0:3 loss on the way out, so both sides agree
-  // without either needing to referee the other.)
-  if (S.duel && !S.matchOver && S.roundStartCount >= 2) {
-    const oppGone = S.roster.some((p) =>
-      !p.bot && p.id !== S.myId && S.tanks.some((t) => t.id === p.id && t.gone));
-    if (oppGone && S.present.has(S.myId)) {
-      for (const p of S.roster) S.scores[p.id] = p.id === S.myId ? (S.winTarget ?? 3) : 0;
-      S.matchOver = true;
-      S.banner = { silent: true };
-      S.roundOverAt = performance.now();
-      updateScoreHUD();
-    }
-  }
-
   if (!meIn) {
     const cb = S.onExit;
     stopGame();
@@ -650,8 +631,7 @@ function begin(opts) {
     sendPickup: opts.sendPickup,
     sendGun: opts.sendGun,
     onExit: opts.onExit,
-    duel: !!opts.duel,
-    // Upgrades are a 1v1 and custom-lobby thing. Local play is people
+    // Upgrades are a custom-lobby thing. Local play is people
     // on one keyboard, where an account-bound advantage would just be
     // unfair to whoever isn't logged in — so it's always off there.
     upgradesOn: opts.mode !== "local" && !!opts.upgradesOn,
@@ -662,10 +642,9 @@ function begin(opts) {
     sizePool: opts.sizePool ?? null,   // allowed map size groups
     zoneOn: !!opts.zone,               // custom lobby: closing zone?
     zoneSec: opts.zonePeriod ?? 30,    // ...and how often it steps in
-    winTarget: opts.winTarget ?? 5,
-    onDuelEnd: opts.onDuelEnd ?? null,
-    matchOver: false,
-    duelEndFired: false,
+    // Called once per PLAYER kill this client scores (custom lobbies pay
+    // tags + XP for it). Bots are never passed through.
+    onKill: opts.onKill ?? null,
     dmgBy: {},   // attackerId → damage they dealt to MY tanks
     killsBy: {}, // attackerId → kills of MY tanks
     roundN: opts.roundN ?? 1,
@@ -740,8 +719,7 @@ function startRound(seed) {
   // the area generous.
   const G = MAZE_SIZE_GROUPS;
   let pool;
-  if (S.duel) pool = [...G.small, ...G.medium];                // 1v1
-  else if (S.sizePool?.length) {
+  if (S.sizePool?.length) {
     pool = S.sizePool.flatMap((k) => G[k] ?? []);
     if (!pool.length) pool = MAZE_SIZES; // host unticked everything
   } else pool = MAZE_SIZES;                                    // casual / offline
@@ -803,18 +781,15 @@ function startRound(seed) {
   }
   S.zoneLevel = 0;             // layers currently permanently red
   S.zoneWarnLevel = -1;        // layer currently blinking (‑1 = none)
-  // A matchmade 1v1 always closes on the default cadence. Custom
-  // lobbies close only if the host enabled it, and at the host's chosen
-  // period (clamped 10–60 s). The warning blink can't outrun the
+  // Custom lobbies close only if the host enabled it, and at the host's
+  // chosen period (clamped 10–60 s). The warning blink can't outrun the
   // period, so a fast 10 s zone still gets a sensible heads-up.
-  const zoneOn = S.duel || !!S.zoneOn;
+  const zoneOn = !!S.zoneOn;
   // Remember the RESOLVED answer. The renderer used to re-derive this
   // from the match flag alone, which made the zone invisible (but still
   // lethal) in custom lobbies and offline matches.
   S.zoneActive = zoneOn;
-  S.zonePeriod = S.duel
-    ? ZONE_PERIOD
-    : Math.max(ZONE_MIN_PERIOD, Math.min(ZONE_MAX_PERIOD, (S.zoneSec ?? 30) * 1000));
+  S.zonePeriod = Math.max(ZONE_MIN_PERIOD, Math.min(ZONE_MAX_PERIOD, (S.zoneSec ?? 30) * 1000));
   S.zoneWarn = Math.min(ZONE_WARN_MS, Math.max(2000, S.zonePeriod - 2000));
   S.zoneNextAt = zoneOn ? S.freezeUntil + S.zonePeriod : Infinity;
   S.zoneWarnUntil = 0;
@@ -1150,19 +1125,6 @@ function frame(now) {
     stepBullets(now, dt);
     stepSpecials(now, dt);
     maybeEndRound(now);
-  } else if (S.matchOver) {
-    // The match is decided — hold the banner, then report placements
-    // exactly once so both clients settle the same result.
-    if (!S.duelEndFired && now - S.roundOverAt > 3500) {
-      S.duelEndFired = true;
-      // An opponent who walked out stays in the list with a 0 score, so
-      // the win computes as the clean 3:0 their own client already
-      // booked against itself when it left.
-      const placements = S.roster
-        .map((p) => ({ id: p.id, color: p.color, score: S.scores[p.id] ?? 0 }))
-        .sort((a, b) => b.score - a.score);
-      S.onDuelEnd?.(placements, { dmgBy: S.dmgBy ?? {}, killsBy: S.killsBy ?? {}, myId: S.myId });
-    }
   } else if (now - S.roundOverAt > ROUND_PAUSE) {
     if (S.mode === "local") {
       S.roundN += 1;
@@ -3766,9 +3728,6 @@ function maybeEndRound(now) {
   const w = alive[0] ?? null;
   if (w) {
     S.scores[w.id] = (S.scores[w.id] ?? 0) + 1;
-    if (S.duel && S.scores[w.id] >= (S.winTarget ?? 5)) {
-      S.matchOver = true;
-    }
     // No "X wins" banner any more — the round just freezes. The only
     // end-of-round headline is the personal one: gold "Victory" for the
     // local human's win, black "Destroyed" (set on death) otherwise.
@@ -5267,7 +5226,7 @@ function drawMortarCloud(c, now) {
 function drawMudPit(m, now) {
   const age = now - m.born;
   const k = Math.min(1, age / 300);                 // pop-in
-  const fade = Math.min(1, (MUD.lifeMs - age) / 1200); // dry-up fade
+  const fade = Math.min(1, ((m.life ?? MUD.lifeMs) - age) / 1200); // dry-up fade
   ctx.save();
   ctx.translate(m.x, m.y);
   ctx.globalAlpha = Math.max(0, Math.min(1, fade));
