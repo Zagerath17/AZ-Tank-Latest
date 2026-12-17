@@ -1,16 +1,18 @@
 // ================================================================
 // social.js — accounts, friends, and invitations.
 //
-// ACCOUNTS LIVE ON BROTHERS ARCADE. There is no in-game sign-up or
-// password any more. The Arcade opens the game with a one-time pass on
-// the URL (#arcade_pass=…); index.html lifts it off the address bar,
-// and the game's own server (netlify/functions/arcade-login.mjs) checks
-// it with the Arcade using the secret key, then hands back the player
-// and a signed session so a returning player stays signed in.
+// ACCOUNTS LIVE ON BROTHERS ARCADE. There is no in-game sign-up,
+// password or account panel. The Arcade opens the game with a one-time
+// pass on the URL (#arcade_pass=…); index.html lifts it off the address
+// bar, and the game's own server (netlify/functions/arcade-login.mjs)
+// checks it with the Arcade using the secret key, then hands back the
+// player and a signed session so a returning player stays signed in.
+// With neither a pass nor a session the game doesn't start: it sends
+// the player to the Arcade to sign in.
 //
 // A player's profile is keyed by their ARCADE id — permanent, and the
 // same in every Arcade game — and their display name always follows
-// their Arcade name (re-read on every launch from the Arcade):
+// their Arcade name (re-read on every launch):
 //
 //   users/{arc_<arcadeId>}: {
 //     name, arcadeId, photo, emoji,   // from the Arcade
@@ -18,24 +20,20 @@
 //     tags, owned, ownedPatterns,     // the shop
 //     xp, upgrades,                   // progression
 //     status, lobby, lastSeen, dnd,   // presence
-//     friends:  { otherKey: true },
-//     requests: { fromKey: ts },          // incoming friend requests
 //     joinreqs: { fromKey: ts },          // "let me into your lobby"
 //     invites:  { fromKey: {code, at} },  // "join my lobby"
-//     importedFrom,                   // old Tank Brawl account, if any
 //   }
-//   names/~arcade/{nameKey}/{key}: true   // friend search by name
+//   names/~members/{key}: true        // everyone who has signed in
 //
-// OLD Tank Brawl accounts (email + password, keyed by username) can be
-// brought over ONCE from the account panel: the old login is checked,
-// its progress and friends are merged into the Arcade account, and the
-// old profile is stamped movedTo so it can't be claimed twice.
+// FRIENDS: Brothers Arcade is a private group, so every member who has
+// played Tank Brawl is everyone else's friend automatically — no
+// search, no requests. The roster above is that list.
 //
 // Notifications surface as a drop-down banner that works on every
 // screen, including mid-game.
 // ================================================================
 
-import { toast, tankSVG, hydrateTankIcons, showScreen, onEnter, onLeave, paintVar, esc } from "./main.js";
+import { toast, tankSVG, hydrateTankIcons, onEnter, onLeave, paintVar, esc } from "./main.js";
 import {
   SKINS, DEFAULT_SKIN, PATTERNS, DEFAULT_PATTERN, patternColors,
   isFreeSkin, skinUnlocked, lockReason,
@@ -46,33 +44,32 @@ import {
   MAX_SKILL_POINTS, RESET_COST as UPGRADE_RESET_COST,
 } from "./upgrades.js";
 
-// Reset marker. Old accounts whose stored wipeVersion is lower had
-// their currency and purchases cleared; an import from one of those
-// carries only XP, upgrades and friends. New Arcade accounts start
-// stamped with the current version.
+// Reset marker: new Arcade accounts start stamped with the current
+// version.
 const WIPE_VERSION = 3;
 import { ensureFirebase, joinLobby, lobbyInfo, MAX_PLAYERS } from "./online.js";
 import { sfx } from "./audio.js";
 
 const LS_NAME = "tank.account.v1";
 const LS_DND = "tank.dnd.v1";
-const LS_NOREQ = "tank.noreq.v1";
 const LS_BLOCKS = "tank.blocks.v1";
 const LS_VOICE = "tank.voice.v1";
 
 // Where the Arcade lives, and the game's own sign-in route.
 const ARCADE_URL = "https://brothers-arcade.netlify.app";
 const LOGIN_ROUTE = "/arcade-login";
-// Friend search index: names/~arcade/{nameKey}/{accountKey}. Nested
-// under the existing `names` node so no new database rule is needed;
-// "~" can't appear in an old username, so it can't collide with one.
-const NAME_INDEX = "names/~arcade";
+// The member roster (see the header). Nested under the existing
+// `names` node so no new database rule is needed; "~" can't appear in
+// an old username, so it can't collide with one. names/~arcade is the
+// name index from v9.3 — read once more so members who signed in
+// before the roster existed are still listed.
+const ROSTER = "names/~members";
+const OLD_INDEX = "names/~arcade";
 
 let blocks = {}; // key → true, mirrored to the account
 try { blocks = JSON.parse(localStorage.getItem(LS_BLOCKS)) || {}; } catch (e) { blocks = {}; }
 
 let account = null; // see adoptArcadePlayer for the shape
-let auth = null;    // lazy Firebase Auth — ONLY for the one-time import
 let unsubs = [];
 const bannerQueue = [];
 let bannerBusy = false;
@@ -87,23 +84,10 @@ export function getDnd() {
   return localStorage.getItem(LS_DND) === "1";
 }
 
-export function getNoRequests() {
-  return localStorage.getItem(LS_NOREQ) === "1";
-}
-
 // ---- blocking: hides a player's text until unblocked ----
 export function isBlocked(key) {
   return !!blocks[key];
 }
-export function setNoRequests(on) {
-  localStorage.setItem(LS_NOREQ, on ? "1" : "0");
-  if (account) {
-    ensureFirebase()
-      .then((f) => f.set(f.ref(f.db, `users/${account.key}/noRequests`), !!on))
-      .catch(() => {});
-  }
-}
-
 // A display name as the Arcade gave it, made safe to store and show:
 // no control characters, single spaces, at most 32 characters (counted
 // by code point so an emoji is never cut in half).
@@ -113,12 +97,6 @@ function cleanName(name) {
     .replace(/\s+/g, " ")
     .trim();
   return Array.from(s).slice(0, 32).join("") || "Player";
-}
-
-// The search key for a name: case-insensitive, and stripped of the
-// characters a database key can't hold.
-function nameKeyOf(name) {
-  return cleanName(name).toLowerCase().replace(/[.$#[\]/]/g, "_");
 }
 
 // The account key for an Arcade player.
@@ -218,16 +196,15 @@ async function adoptArcadePlayer(player, session) {
     [`users/${key}/arcadeId`]: String(player.id),
     [`users/${key}/photo`]: player.photo ?? null,
     [`users/${key}/emoji`]: player.emoji ?? null,
-    [`${NAME_INDEX}/${nameKeyOf(name)}/${key}`]: true,
   };
+  // The roster entry is written separately, so a database rule that
+  // rejects it costs the friends list, not the whole sign-in.
+  const roster = { [`${ROSTER}/${key}`]: true };
   if (!prof) {
     prof = {};
     updates[`users/${key}/createdAt`] = Date.now();
     updates[`users/${key}/wipeVersion`] = WIPE_VERSION;
     updates[`users/${key}/color`] = DEFAULT_SKIN;
-  } else if (prof.name && nameKeyOf(prof.name) !== nameKeyOf(name)) {
-    // Renamed on the Arcade: the old name stops finding them.
-    updates[`${NAME_INDEX}/${nameKeyOf(prof.name)}/${key}`] = null;
   }
   // A worn colour that no longer exists (a removed special) goes back
   // to the default on the profile too, so friends see the right tank.
@@ -235,12 +212,14 @@ async function adoptArcadePlayer(player, session) {
     updates[`users/${key}/color`] = DEFAULT_SKIN;
   }
   await f.update(f.ref(f.db), updates);
+  await f.update(f.ref(f.db), roster).catch((e) => {
+    console.warn("Tank Brawl: couldn't join the member roster —", e?.message ?? e);
+  });
 
   account = toAccount(key, prof, { ...player, name }, session);
   saveAccount();
   // Their cloud-saved preferences come back with them.
   if (typeof prof.dnd === "boolean") localStorage.setItem(LS_DND, prof.dnd ? "1" : "0");
-  if (typeof prof.noRequests === "boolean") localStorage.setItem(LS_NOREQ, prof.noRequests ? "1" : "0");
   if (prof.blocks && typeof prof.blocks === "object") {
     blocks = prof.blocks;
     try { localStorage.setItem(LS_BLOCKS, JSON.stringify(blocks)); } catch (e) {}
@@ -250,234 +229,49 @@ async function adoptArcadePlayer(player, session) {
   return account;
 }
 
-// Forget the account on THIS device. The profile stays in the cloud,
-// and opening the game from the Arcade signs them straight back in.
-export function signOut(quiet = false) {
+// Forget the account on THIS device (an expired or revoked session).
+// The profile stays in the cloud; the Arcade signs them straight back in.
+function signOut() {
   if (account) setStatus("offline");
   stopListening();
   account = null;
   localStorage.removeItem(LS_NAME);
   localStorage.removeItem(LS_DND);
-  localStorage.removeItem(LS_NOREQ);
   localStorage.removeItem(LS_BLOCKS);
   localStorage.removeItem(LS_VOICE);
   blocks = {};
   refreshLoginButton();
-  if (!quiet) toast("Signed out on this device — open Tank Brawl from Brothers Arcade to sign back in.", 5000);
 }
-// Older callers used this name.
-export const logout = () => signOut();
 
+// The menu shows who's signed in — just the name, not a button.
 function refreshLoginButton() {
-  const btn = document.getElementById("menu-login");
-  if (!btn) return;
-  btn.textContent = account
-    ? `${account.emoji || "👤"} ${account.name}`
-    : "👤 Sign in";
+  const el = document.getElementById("menu-login");
+  if (el) el.textContent = account ? account.name : "";
 }
 
-/* ---------- one-time import of an OLD Tank Brawl account ---------- */
+/* ---------- the sign-in gate ---------- */
 
-// Firebase Auth is only loaded for this: checking an old email +
-// password once, so its progress can be brought over.
-async function ensureAuth() {
-  if (auth) return auth;
-  const f = await ensureFirebase();
-  const m = await import(`${f.base}/firebase-auth.js`).catch(() => {
-    throw new Error("Couldn't load the old sign-in service — check your connection.");
-  });
-  auth = {
-    auth: m.getAuth(f.app),
-    signIn: m.signInWithEmailAndPassword,
-    signOut: m.signOut,
-  };
-  return auth;
+// The game is only usable once Brothers Arcade has signed you in.
+function openGate() {
+  document.documentElement.classList.add("signed-in");
 }
 
-function authErrorText(e) {
-  const c = e?.code ?? "";
-  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) {
-    return "Wrong email or password for the old account.";
+// A pass that didn't go through, with no saved account to fall back
+// on: say so, with a way back to the Arcade (never an automatic
+// bounce, which could loop if the Arcade relaunches straight away).
+function gateError(why) {
+  document.documentElement.classList.remove("signed-in");
+  const text = document.getElementById("gate-text");
+  if (text) {
+    text.textContent = "Brothers Arcade sign-in didn't go through. Go back to the Arcade and "
+      + `press Play on Tank Brawl again.${why ? ` (${why})` : ""}`;
   }
-  if (c.includes("too-many-requests")) return "Too many attempts — wait a minute, then try again.";
-  if (c.includes("invalid-email")) return "That doesn't look like an email address.";
-  return e?.message ?? "Couldn't check the old account.";
+  const go = document.getElementById("gate-go");
+  if (go) { go.href = ARCADE_URL; go.hidden = false; }
 }
 
-// An old sign-in identifier: an email passes through; an old username
-// resolves through the old name registry (names/{nameKey} → key).
-async function resolveEmail(identifier) {
-  const id = (identifier ?? "").trim();
-  if (!id) throw new Error("Enter your old email or username.");
-  if (id.includes("@")) return id;
-  const f = await ensureFirebase();
-  const legacyKey = id.toLowerCase();
-  const reg = (await f.get(f.ref(f.db, `names/${legacyKey.replace(/[.$#[\]/]/g, "_")}`))).val();
-  const acctKey = typeof reg === "string" ? reg : legacyKey;
-  const email = (await f.get(f.ref(f.db, `users/${acctKey}/email`))).val();
-  if (!email) throw new Error("No email on file for that old username — use the email instead.");
-  return email;
-}
-
-// Merge an old account into the signed-in Arcade account, once. XP and
-// tags add together, owned colours and patterns combine, the old
-// equipped look is kept if this account is still wearing the defaults,
-// and every friendship moves across (both sides).
-export async function importLegacyAccount(identifier, password) {
-  if (!account) throw new Error("Sign in with Brothers Arcade first.");
-  if (account.importedFrom) throw new Error("This account already brought old progress over.");
-  if (!password) throw new Error("Enter your old password.");
-  const a = await ensureAuth();
-  const email = await resolveEmail(identifier);
-  let cred;
-  try { cred = await a.signIn(a.auth, email, password); }
-  catch (e) { throw new Error(authErrorText(e)); }
-
-  try {
-    const f = await ensureFirebase();
-    const get = async (path) => (await f.get(f.ref(f.db, path))).val();
-    const oldKey = await get(`uids/${cred.user.uid}`);
-    if (!oldKey) throw new Error("That login has no Tank Brawl profile to bring over.");
-    const old = (await get(`users/${oldKey}`)) ?? {};
-    if (old.movedTo) throw new Error("That old account was already brought over to an Arcade account.");
-    const mine = (await get(`users/${account.key}`)) ?? {};
-    if (mine.importedFrom) throw new Error("This account already brought old progress over.");
-
-    // Shop data from before the last wipe was already zeroed on that
-    // account's side; an account that never signed in again still has
-    // it on file, so honour the wipe here.
-    const shopOk = (old.wipeVersion ?? 0) >= WIPE_VERSION;
-    const validSkin = (id) => !!SKINS[id] && !SKINS[id].reserved;
-    const owned = { ...(mine.owned ?? {}) };
-    if (shopOk) for (const id of Object.keys(old.owned ?? {})) if (validSkin(id)) owned[id] = true;
-    const ownedPatterns = { ...(mine.ownedPatterns ?? {}) };
-    if (shopOk) for (const id of Object.keys(old.ownedPatterns ?? {})) if (PATTERNS[id]) ownedPatterns[id] = true;
-    const ownsMerged = (id) => id === DEFAULT_SKIN || isFreeSkin(id) || !!owned[id];
-
-    const u = `users/${account.key}`;
-    const updates = {
-      [`${u}/xp`]: (mine.xp ?? 0) + Math.max(0, old.xp ?? 0),
-      [`${u}/tags`]: (mine.tags ?? 0) + (shopOk ? Math.max(0, old.tags ?? 0) : 0),
-      [`${u}/owned`]: Object.keys(owned).length ? owned : null,
-      [`${u}/ownedPatterns`]: Object.keys(ownedPatterns).length ? ownedPatterns : null,
-      [`${u}/importedFrom`]: oldKey,
-      [`users/${oldKey}/movedTo`]: account.key,
-      [`users/${oldKey}/status`]: "offline",
-    };
-    // Skill points: keep this account's build if it has one, otherwise
-    // take the old one (it's re-checked against the new level anyway).
-    if (!upgradePointsSpent(mine.upgrades ?? {}) && old.upgrades) {
-      updates[`${u}/upgrades`] = old.upgrades;
-    }
-    // The old look, if this account hasn't picked one of its own yet.
-    if (shopOk && (!mine.color || mine.color === DEFAULT_SKIN) && validSkin(old.color) && ownsMerged(old.color)) {
-      updates[`${u}/color`] = old.color;
-    }
-    if (shopOk && (!mine.pattern || mine.pattern === DEFAULT_PATTERN) && PATTERNS[old.pattern]
-        && ownedPatterns[old.pattern]) {
-      const cols = (Array.isArray(old.patColors) ? old.patColors : []).filter((c) => validSkin(c) && ownsMerged(c)).slice(0, 2);
-      if (patternColors(old.pattern) < 2 || cols.length === 2) {
-        updates[`${u}/pattern`] = old.pattern;
-        updates[`${u}/patColors`] = cols;
-      }
-    }
-    // Blocks carry over too.
-    if (old.blocks && typeof old.blocks === "object") {
-      for (const k of Object.keys(old.blocks)) updates[`${u}/blocks/${k}`] = true;
-    }
-    // Friends, on both sides. A friend who already moved to the Arcade
-    // is followed to their new account; their link to the OLD key is
-    // replaced with one to the new key. A friend who hasn't moved yet
-    // keeps a link here, and gets the matching fix when they import.
-    for (const fk of Object.keys(old.friends ?? {})) {
-      const prof = await get(`users/${fk}/name`);
-      if (prof == null) continue; // deleted account
-      const target = (await get(`users/${fk}/movedTo`)) ?? fk;
-      if (target === account.key || target === oldKey) continue;
-      updates[`${u}/friends/${target}`] = true;
-      updates[`users/${target}/friends/${account.key}`] = true;
-      updates[`users/${target}/friends/${oldKey}`] = null;
-      if (target !== fk) updates[`users/${fk}/friends/${oldKey}`] = null;
-    }
-    await f.update(f.ref(f.db), updates);
-
-    // Re-read so the device shows exactly what's stored.
-    const merged = (await get(`users/${account.key}`)) ?? {};
-    account = toAccount(account.key, merged, {
-      id: account.arcadeId, name: account.name, photo: account.photo, emoji: account.emoji,
-    }, account.session);
-    if (merged.blocks && typeof merged.blocks === "object") {
-      blocks = merged.blocks;
-      try { localStorage.setItem(LS_BLOCKS, JSON.stringify(blocks)); } catch (e) {}
-    }
-    saveAccount();
-    try { const m = await import("./online.js"); await m.syncMyLook(); } catch (e) { /* not in a lobby */ }
-    return { xp: merged.xp ?? 0, tags: merged.tags ?? 0 };
-  } finally {
-    // The old login is never kept around.
-    try { await a.signOut(a.auth); } catch (e) { /* fine */ }
-  }
-}
-
-// The account panel: who you are, where your name comes from, the
-// one-time import, and signing out.
-function openAccountPanel() {
-  if (!account) return;
-  const modal = document.getElementById("account-modal");
-  if (!modal) return;
-  document.getElementById("acct-who").textContent = `${account.emoji ? `${account.emoji} ` : ""}${account.name}`;
-  const msg = document.getElementById("acct-msg");
-  msg.textContent = "";
-  const importBox = document.getElementById("acct-import");
-  const importedNote = document.getElementById("acct-imported");
-  const identEl = document.getElementById("acct-old-ident");
-  const passEl = document.getElementById("acct-old-pass");
-  const goBtn = document.getElementById("acct-import-go");
-  const paintImport = () => {
-    if (importBox) importBox.hidden = !!account?.importedFrom;
-    if (importedNote) importedNote.hidden = !account?.importedFrom;
-  };
-  paintImport();
-  if (identEl) identEl.value = "";
-  if (passEl) passEl.value = "";
-  modal.hidden = false;
-
-  const close = () => { modal.hidden = true; cleanup(); };
-  const onImport = async () => {
-    msg.textContent = "";
-    goBtn.disabled = true;
-    try {
-      const r = await importLegacyAccount(identEl.value, passEl.value);
-      msg.style.color = "#4bd08a";
-      msg.textContent = `Old progress brought over — you now have ${r.xp} XP and ${r.tags} tags.`;
-      paintImport();
-    } catch (e) {
-      msg.style.color = "#ff6a4d";
-      msg.textContent = e?.message ?? "Couldn't bring that account over.";
-    } finally {
-      goBtn.disabled = false;
-      if (passEl) passEl.value = ""; // never leave a password sitting in the DOM
-    }
-  };
-  const onLogout = () => { close(); signOut(); };
-
-  const logoutBtn = document.getElementById("acct-logout");
-  const closeBtn = document.getElementById("acct-close");
-  const closeX = document.getElementById("acct-x");
-  const onBackdrop = (e) => { if (e.target === modal) close(); };
-  goBtn?.addEventListener("click", onImport);
-  logoutBtn.addEventListener("click", onLogout);
-  closeBtn.addEventListener("click", close);
-  closeX?.addEventListener("click", close);
-  modal.addEventListener("click", onBackdrop);
-  function cleanup() {
-    goBtn?.removeEventListener("click", onImport);
-    logoutBtn.removeEventListener("click", onLogout);
-    closeBtn.removeEventListener("click", close);
-    closeX?.removeEventListener("click", close);
-    modal.removeEventListener("click", onBackdrop);
-    if (passEl) passEl.value = "";
-  }
+function goToArcade() {
+  location.replace(ARCADE_URL);
 }
 
 /* ---------- presence ---------- */
@@ -491,7 +285,6 @@ async function goOnline() {
       status: "online",
       lobby: null,
       dnd: getDnd(),
-      noRequests: getNoRequests(),
       lastSeen: f.serverTimestamp(),
     });
     f.onDisconnect(f.ref(f.db, `users/${account.key}/status`)).set("offline");
@@ -846,9 +639,7 @@ export async function toggleInvitePanel() {
   panel.innerHTML = `<li class="hint">Loading friends…</li>`;
   try {
     const f = await ensureFirebase();
-    const fs = await f.get(f.ref(f.db, `users/${account.key}/friends`));
-    const keys = Object.keys(fs.val() ?? {});
-    const profiles = (await Promise.all(keys.map((k) => fetchProfile(f, k)))).filter(Boolean);
+    const profiles = await brothers(f);
     const invitable = profiles.filter((p) => p.status && p.status !== "offline" && p.lobby !== info.code);
     if (!invitable.length) {
       panel.innerHTML = `<li class="hint">No friends online right now.</li>`;
@@ -886,9 +677,9 @@ export async function toggleInvitePanel() {
   }
 }
 
-/* ---------- live listeners: requests, join asks, invites ---------- */
+/* ---------- live listeners: join asks, invites ---------- */
 
-const seen = { requests: new Set(), joinreqs: new Set(), invites: new Set() };
+const seen = { joinreqs: new Set(), invites: new Set() };
 
 function startListening() {
   stopListening();
@@ -905,23 +696,6 @@ function startListening() {
       });
       unsubs.push(un);
     };
-
-    listen("requests", (from, _d, fb2) => {
-      if (getDnd() || getNoRequests()) return; // silent — the tab still lists them
-      fb2.get(fb2.ref(fb2.db, `users/${from}/name`)).then((s) => {
-        const who = s.val() ?? from;
-        showBanner(`${who} wants to be your friend`, "ACCEPT", () => {
-          fb2.update(fb2.ref(fb2.db), {
-            [`users/${account.key}/friends/${from}`]: true,
-            [`users/${from}/friends/${account.key}`]: true,
-            [`users/${account.key}/requests/${from}`]: null,
-          }).catch(() => {});
-          toast(`You and ${who} are friends now.`);
-        }, () => {
-          fb2.remove(fb2.ref(fb2.db, `users/${account.key}/requests/${from}`)).catch(() => {});
-        });
-      });
-    });
 
     listen("joinreqs", (from, _d, fb2) => {
       if (getDnd()) return; // join requests don't come through on DND
@@ -982,27 +756,32 @@ function stopListening() {
 async function fetchProfile(f, key) {
   const s = await f.get(f.ref(f.db, `users/${key}`));
   if (!s.exists()) return null;
-  const p = { key, ...s.val() };
-  // An old account that was brought over to Brothers Arcade: show (and
-  // link to) the account it moved to instead.
-  if (p.movedTo && p.movedTo !== key) {
-    const n = await f.get(f.ref(f.db, `users/${p.movedTo}`));
-    if (n.exists()) return { key: p.movedTo, movedFrom: key, ...n.val() };
-  }
-  return p;
+  return { key, ...s.val() };
 }
 
-// If a friend's old account moved to the Arcade, point my link at the
-// new account so the list (and invites) follow them. Best-effort.
-function repairMovedFriends(f, profiles) {
-  const updates = {};
-  for (const p of profiles) {
-    if (!p?.movedFrom || !account) continue;
-    updates[`users/${account.key}/friends/${p.movedFrom}`] = null;
-    updates[`users/${account.key}/friends/${p.key}`] = true;
-    updates[`users/${p.key}/friends/${account.key}`] = true;
+// Every Brothers Arcade member who has played, except me.
+async function rosterKeys(f) {
+  const [roster, old] = await Promise.all([
+    f.get(f.ref(f.db, ROSTER)).then((s) => s.val() ?? {}),
+    f.get(f.ref(f.db, OLD_INDEX)).then((s) => s.val() ?? {}).catch(() => ({})),
+  ]);
+  const keys = new Set(Object.keys(roster));
+  for (const byName of Object.values(old)) {
+    if (byName && typeof byName === "object") for (const k of Object.keys(byName)) keys.add(k);
   }
-  if (Object.keys(updates).length) f.update(f.ref(f.db), updates).catch(() => {});
+  keys.delete(account?.key);
+  return [...keys].filter((k) => k.startsWith("arc_"));
+}
+
+// The other members' profiles: online first, then most recently seen.
+async function brothers(f) {
+  const keys = await rosterKeys(f);
+  const profiles = (await Promise.all(keys.map((k) => fetchProfile(f, k).catch(() => null))))
+    .filter((p) => p && p.key !== account?.key);
+  const live = (p) => (p.status && p.status !== "offline" ? 1 : 0);
+  return profiles.sort((a, b) => live(b) - live(a)
+    || (b.lastSeen ?? 0) - (a.lastSeen ?? 0)
+    || String(a.name ?? "").localeCompare(String(b.name ?? "")));
 }
 
 // Name + Arcade emoji for a list row, escaped for markup.
@@ -1040,24 +819,18 @@ function statusLabel(p) {
 async function renderFriends() {
   const host = document.getElementById("friends-list");
   if (!account) {
-    host.innerHTML = `<li class="hint">Open Tank Brawl from Brothers Arcade to sign in and make friends.</li>`;
+    host.innerHTML = `<li class="hint">Signing in with Brothers Arcade…</li>`;
     return;
   }
-  host.innerHTML = `<li class="hint">Loading…</li>`;
+  if (!host.innerHTML.trim()) host.innerHTML = `<li class="hint">Loading…</li>`;
   try {
     const f = await ensureFirebase();
-    const fs = await f.get(f.ref(f.db, `users/${account.key}/friends`));
-    const keys = Object.keys(fs.val() ?? {});
-    if (!keys.length) {
-      host.innerHTML = `<li class="hint">No friends yet — try the ADD FRIENDS tab.</li>`;
+    const profiles = await brothers(f);
+    if (!profiles.length) {
+      host.innerHTML = `<li class="hint">No one else has played yet — they'll show up here once they open Tank Brawl from the Arcade.</li>`;
       return;
     }
-    const profiles = (await Promise.all(keys.map((k) => fetchProfile(f, k))))
-      .filter((p) => p && p.key !== account.key);
-    repairMovedFriends(f, profiles);
-    // A friend reached through both their old and new key shows once.
-    const seenKeys = new Set();
-    host.innerHTML = profiles.filter((p) => !seenKeys.has(p.key) && seenKeys.add(p.key)).map((p) => {
+    host.innerHTML = profiles.map((p) => {
       const [cls, label] = statusLabel(p);
       const canAsk = cls === "lobby" && !p.dnd;
       const why = p.dnd ? " · Do Not Disturb" : "";
@@ -1082,130 +855,17 @@ async function renderFriends() {
       });
     });
   } catch (e) {
-    host.innerHTML = `<li class="hint">Couldn't load friends — check your connection.</li>`;
-  }
-}
-
-async function renderRequests() {
-  const host = document.getElementById("requests-list");
-  if (!account) {
-    host.innerHTML = `<li class="hint">Open Tank Brawl from Brothers Arcade to sign in first.</li>`;
-    return;
-  }
-  host.innerHTML = `<li class="hint">Loading…</li>`;
-  try {
-    const f = await ensureFirebase();
-    const rs = await f.get(f.ref(f.db, `users/${account.key}/requests`));
-    const keys = Object.keys(rs.val() ?? {});
-    if (!keys.length) {
-      host.innerHTML = `<li class="hint">No pending requests.</li>`;
-      return;
-    }
-    const profiles = await Promise.all(keys.map((k) => fetchProfile(f, k)));
-    host.innerHTML = profiles.map((p, i) => {
-      const key = keys[i];
-      return `
-        <li class="friend-row" style="${paintVar(p?.color)}">
-          ${tankSVG({ color: p?.color, pattern: p?.pattern, patColors: p?.patColors })}
-          <span class="friend-name">${nameHtml(p ?? { name: key })}</span>
-          <button class="btn btn-small" data-req-yes="${esc(key)}">ACCEPT</button>
-          <button class="btn btn-small" data-req-no="${esc(key)}">DECLINE</button>
-        </li>`;
-    }).join("");
-
-    host.querySelectorAll("[data-req-yes]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const from = btn.dataset.reqYes;
-        try {
-          const f2 = await ensureFirebase();
-          await f2.update(f2.ref(f2.db), {
-            [`users/${account.key}/friends/${from}`]: true,
-            [`users/${from}/friends/${account.key}`]: true,
-            [`users/${account.key}/requests/${from}`]: null,
-          });
-          toast("Friend added.");
-        } catch (e) { toast("Couldn't accept — connection?"); }
-        renderRequests();
-      });
-    });
-    host.querySelectorAll("[data-req-no]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          const f2 = await ensureFirebase();
-          await f2.remove(f2.ref(f2.db, `users/${account.key}/requests/${btn.dataset.reqNo}`));
-        } catch (e) {}
-        renderRequests();
-      });
-    });
-  } catch (e) {
-    host.innerHTML = `<li class="hint">Couldn't load requests — check your connection.</li>`;
-  }
-}
-
-// Find players by their Arcade name. Names aren't unique on the Arcade,
-// so every account currently using that name is listed (with its emoji
-// to tell them apart), each with its own Add button.
-async function searchPlayer() {
-  const raw = document.getElementById("friend-search").value;
-  const out = document.getElementById("friend-results");
-  if (!raw.trim()) { out.innerHTML = `<li class="hint">Type a player's Arcade name.</li>`; return; }
-  if (!account) { out.innerHTML = `<li class="hint">Open Tank Brawl from Brothers Arcade to sign in first.</li>`; return; }
-  const q = cleanName(raw);
-  out.innerHTML = `<li class="hint">Searching…</li>`;
-  try {
-    const f = await ensureFirebase();
-    const idx = (await f.get(f.ref(f.db, `${NAME_INDEX}/${nameKeyOf(q)}`))).val() ?? {};
-    const keys = Object.keys(idx);
-    const others = keys.filter((k) => k !== account.key);
-    if (!others.length) {
-      out.innerHTML = keys.includes(account.key)
-        ? `<li class="hint">That's you.</li>`
-        : `<li class="hint">No player named "${esc(q)}".</li>`;
-      return;
-    }
-    const profiles = (await Promise.all(others.map((k) => fetchProfile(f, k))))
-      // The index can lag a rename by one launch — only list a profile
-      // that really goes by this name now.
-      .filter((p) => p && p.key !== account.key && nameKeyOf(p.name ?? "") === nameKeyOf(q));
-    if (!profiles.length) { out.innerHTML = `<li class="hint">No player named "${esc(q)}".</li>`; return; }
-    const friendsNow = (await f.get(f.ref(f.db, `users/${account.key}/friends`))).val() ?? {};
-    out.innerHTML = profiles.map((p) => {
-      const already = !!friendsNow[p.key];
-      const blocked = (p.dnd || p.noRequests) && !already;
-      const blockLabel = p.noRequests ? "REQUESTS OFF" : "DO NOT DISTURB";
-      return `
-      <li class="friend-row" style="${paintVar(p.color)}">
-        ${tankSVG({ color: p.color, pattern: p.pattern, patColors: p.patColors })}
-        <span class="friend-name">${nameHtml(p)}</span>
-        <button class="btn btn-small" data-add="${esc(p.key)}" ${already || blocked ? "disabled" : ""}>
-          ${already ? "FRIENDS ✓" : blocked ? blockLabel : "ADD FRIEND"}
-        </button>
-      </li>`;
-    }).join("");
-    out.querySelectorAll("[data-add]").forEach((btn) => {
-      const p = profiles.find((x) => x.key === btn.dataset.add);
-      btn.addEventListener("click", async () => {
-        try {
-          await f.set(f.ref(f.db, `users/${p.key}/requests/${account.key}`), Date.now());
-          toast(`Friend request sent to ${p.name ?? "them"}.`);
-          btn.disabled = true;
-        } catch (e) { toast("Couldn't send the request."); }
-      });
-    });
-  } catch (e) {
-    out.innerHTML = `<li class="hint">Search failed — check your connection.</li>`;
+    host.innerHTML = `<li class="hint">Couldn't load your brothers — check your connection.</li>`;
   }
 }
 
 /* ---------- shared invite helpers ---------- */
 
-// Online, non-DND friends — for the lobby invite picker.
+// Online brothers — for the lobby invite picker.
 export async function getInvitableFriends() {
   if (!account) return [];
   const f = await ensureFirebase();
-  const fs = await f.get(f.ref(f.db, `users/${account.key}/friends`));
-  const keys = Object.keys(fs.val() ?? {});
-  const profiles = (await Promise.all(keys.map((k) => fetchProfile(f, k)))).filter(Boolean);
+  const profiles = await brothers(f);
   return profiles.filter((p) => p.status && p.status !== "offline");
 }
 
@@ -1225,8 +885,8 @@ export async function sendInvite(friendKey, code, kind = null) {
 
 export function initSocial() {
   // Show the cached Arcade account instantly; the server confirms it
-  // below. A cached OLD-style account (email/password era) is dropped:
-  // those sign-ins don't exist any more.
+  // below. A cached OLD-style account (email/password era) is dropped.
+  account = null;
   try {
     const saved = JSON.parse(localStorage.getItem(LS_NAME));
     if (saved?.key && saved.arcade) account = { ...saved, dev: false };
@@ -1241,66 +901,47 @@ export function initSocial() {
       .then(async ({ player, presenceToken, session }) => {
         const was = account?.name;
         await adoptArcadePlayer(player, session);
+        openGate();
         startArcadePresence(presenceToken);
-        toast(was && was !== account.name
-          ? `Signed in as ${account.name} (your Arcade name).`
-          : `Signed in as ${account.name}.`);
+        if (was && was !== account.name) toast(`Signed in as ${account.name} (your Arcade name).`);
       })
-      .catch(() => {
-        toast("Brothers Arcade sign-in didn't go through — open Tank Brawl from the Arcade again.", 5000);
-        if (account) { goOnline(); startArcadePresence(); }
+      .catch((e) => {
+        // The reason code makes a failed sign-in diagnosable from a
+        // screenshot (e.g. PERMISSION_DENIED = database rules).
+        const why = String(e?.code ?? e?.message ?? "unknown").replace(/[^\w:./ -]/g, "").slice(0, 60);
+        console.warn("Tank Brawl: Arcade sign-in failed —", e);
+        if (account?.session) {
+          // Still signed in from before on this device: carry on.
+          openGate();
+          goOnline();
+          startArcadePresence();
+        } else {
+          gateError(why);
+        }
       });
   } else if (account?.session) {
     // Opened directly: keep the saved session alive.
+    openGate();
     arcadeCall({ session: account.session })
       .then(({ player, session }) => adoptArcadePlayer(player, session))
       .then(() => startArcadePresence())
       .catch((e) => {
-        if (e?.status === 401) signOut(); // expired or revoked
+        if (e?.status === 401) { signOut(); goToArcade(); } // expired or revoked
         else if (account) { goOnline(); startArcadePresence(); } // offline / no server: keep the cache
       });
-  } else if (account) {
-    signOut(true); // a cache without a session can't be confirmed
+  } else {
+    // Nobody signed in (index.html normally redirects before this).
+    if (account) signOut();
+    goToArcade();
   }
-
-  document.getElementById("menu-login").addEventListener("click", () => {
-    if (account) openAccountPanel();
-    else showScreen("screen-login");
-  });
-  const arcadeLink = document.getElementById("arcade-open");
-  if (arcadeLink) arcadeLink.href = ARCADE_URL;
-
-  // Social screen tabs: Friends | Requests | Add Friends
-  const tabs = {
-    friends: [document.getElementById("tab-friends"), document.getElementById("panel-friends")],
-    requests: [document.getElementById("tab-requests"), document.getElementById("panel-requests")],
-    add: [document.getElementById("tab-addfriends"), document.getElementById("panel-addfriends")],
-  };
-  const show = (which) => {
-    for (const [name, [tab, panel]] of Object.entries(tabs)) {
-      const on = name === which;
-      panel.hidden = !on;
-      tab.classList.toggle("is-on", on);
-    }
-    if (which === "friends") renderFriends();
-    if (which === "requests") renderRequests();
-  };
-  tabs.friends[0].addEventListener("click", () => show("friends"));
-  tabs.requests[0].addEventListener("click", () => show("requests"));
-  tabs.add[0].addEventListener("click", () => show("add"));
-  document.getElementById("friend-search-btn").addEventListener("click", searchPlayer);
-  document.getElementById("friend-search").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") searchPlayer();
-  });
 
   // Entering the social screen refreshes the friends list — and it
   // stays LIVE, re-polling every 10 seconds while you're looking.
   let liveTimer = 0;
   onEnter("screen-social", () => {
-    show("friends");
-    liveTimer = setInterval(() => {
-      if (!document.getElementById("panel-friends").hidden) renderFriends();
-    }, 10000);
+    document.getElementById("friends-list").innerHTML = "";
+    renderFriends();
+    liveTimer = setInterval(renderFriends, 10000);
   });
   onLeave("screen-social", () => clearInterval(liveTimer));
 }

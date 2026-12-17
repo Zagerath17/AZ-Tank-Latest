@@ -1213,54 +1213,6 @@ body {
 .btn-link:hover { color: #a9caff; }
 .btn-link:disabled { opacity: .5; cursor: default; }
 
-/* account settings modal */
-.acct-modal {
-  position: fixed; inset: 0; z-index: 60;
-  display: flex; align-items: center; justify-content: center;
-  background: rgba(6, 8, 12, 0.72);
-  padding: 20px;
-  overflow-y: auto;            /* let the whole modal scroll on short screens */
-  -webkit-overflow-scrolling: touch;
-}
-.acct-card {
-  width: min(94vw, 420px);
-  max-height: calc(100dvh - 40px); /* never taller than the viewport… */
-  overflow-y: auto;                /* …scroll inside if content is long   */
-  -webkit-overflow-scrolling: touch;
-  margin: auto;                    /* centre when short, scroll when tall  */
-  background: #161a22;
-  border: 1px solid var(--rivet);
-  border-radius: 14px;
-  padding: 20px;
-  box-shadow: 0 18px 50px rgba(0,0,0,.55);
-}
-.acct-card h3 { margin: 0 0 14px; font-family: "Black Ops One", system-ui; letter-spacing: .04em; }
-/* Always-visible close X in the top-right of the account card, so
-   there's an obvious way out even before scrolling to the CLOSE
-   button (which matters on short mobile screens). */
-.acct-x {
-  position: sticky;
-  top: -20px;               /* cancel the card's top padding so it hugs the corner */
-  float: right;
-  margin: -8px -6px 0 0;
-  width: 38px; height: 38px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 1.1rem; line-height: 1;
-  color: var(--chalk);
-  background: rgba(40, 46, 58, 0.9);
-  border: 1px solid var(--rivet);
-  border-radius: 10px;
-  cursor: pointer;
-  z-index: 2;
-  -webkit-tap-highlight-color: transparent;
-}
-.acct-x:hover { background: rgba(60, 68, 84, 0.95); }
-.acct-label { display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .1em; color: #808896; margin-bottom: 5px; }
-.acct-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.acct-actions .btn { flex: 1; }
-.acct-msg { min-height: 1.1em; margin: 6px 0 12px; font-size: .85rem; }
-#acct-close { width: 100%; }
-
 /* host match-settings panel */
 .host-settings { padding: 10px 12px; margin: 6px 0; }
 .settings-head {
@@ -1660,22 +1612,22 @@ body {
 }
 .shop-tile.is-second { border-color: #2f7bff; }
 
-/* Brothers Arcade sign-in + account panel */
-.arcade-signin { margin: 12px auto 0; text-align: center; align-items: center; }
-.arcade-signin .hint { max-width: 420px; line-height: 1.5; }
-.arcade-lead { font-family: "Black Ops One", system-ui; letter-spacing: .04em; font-size: 1.05rem; margin: 0; }
+/* Brothers Arcade sign-in gate: covers the game until signed in */
+#gate {
+  position: fixed; inset: 0; z-index: 200;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 18px; padding: 24px; text-align: center;
+  background: var(--gunmetal);
+}
+.signed-in #gate { display: none; }
+#gate p { color: #9aa3b2; max-width: 420px; line-height: 1.5; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
-.acct-note { margin: 0 0 12px; font-size: .82rem; line-height: 1.45; color: #9aa3b2; }
-.acct-note b { color: #e7ecf5; }
-.acct-import {
-  display: flex; flex-direction: column; gap: 8px;
-  margin: 0 0 6px; padding: 12px; border-radius: 10px;
-  border: 1px solid rgba(120, 132, 156, .28);
+
+/* The signed-in name on the menu: a label, not a button. */
+.menu-user {
+  display: block; text-align: center;
+  cursor: default; pointer-events: none; user-select: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.acct-import .acct-note { margin: 0; }
-.acct-import input {
-  width: 100%; padding: 10px 12px; border-radius: 8px;
-  border: 1px solid var(--rivet); background: #0f1218; color: var(--chalk);
-  font-family: "Chakra Petch", system-ui;
-}
-.acct-imported { margin: 0 0 6px; color: #4bd08a; font-size: .85rem; }
+
+.brothers-note { margin: 4px 0 8px; }

@@ -17,6 +17,14 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+  <!-- Sign-in gate. Covers the game until Brothers Arcade has signed
+       the player in; with no pass and no saved session the page goes
+       straight to the Arcade instead (see the script at the bottom). -->
+  <div id="gate" role="status" aria-live="polite">
+    <h1 class="logo"><span class="logo-fill">TANK BRAWL</span></h1>
+    <p id="gate-text">Signing in with Brothers Arcade…</p>
+    <a class="btn btn-big btn-go" id="gate-go" href="https://brothers-arcade.netlify.app" hidden>Open Brothers Arcade</a>
+  </div>
   <main id="app">
 
     <!-- ============ MAIN MENU ============ -->
@@ -31,9 +39,9 @@
         <button class="btn btn-big" data-go="screen-shop">Shop</button>
         <button class="btn btn-big" data-go="screen-social">Social</button>
         <button class="btn btn-big" data-go="screen-settings">Settings</button>
-        <button class="btn btn-big" id="menu-login" type="button">👤 Sign in</button>
+        <div class="btn btn-big menu-user" id="menu-login" aria-label="Signed in as"></div>
       </nav>
-      <p class="foot">v9.3.0</p>
+      <p class="foot">v9.4.0</p>
     </section>
 
     <!-- ============ OFFLINE ============ -->
@@ -74,23 +82,6 @@
       <button class="btn btn-big btn-go" id="local-start" disabled>Start battle</button>
     </section>
 
-    <!-- ============ SIGN IN (Brothers Arcade) ============ -->
-    <section class="screen" id="screen-login" aria-label="Sign in">
-      <header class="bar">
-        <button class="btn btn-back" data-go="screen-menu">‹ Back</button>
-        <h2>Account</h2>
-      </header>
-      <div class="form-col arcade-signin">
-        <p class="arcade-lead">Tank Brawl accounts now live on <b>Brothers&nbsp;Arcade</b>.</p>
-        <p class="hint">Play Tank Brawl from the Arcade and you're signed in automatically.
-          Your Arcade name becomes your name here, and your progress follows you to every device.</p>
-        <a class="btn btn-big btn-go" id="arcade-open" href="https://brothers-arcade.netlify.app">Open Brothers Arcade</a>
-        <p class="hint">Had a Tank Brawl account before? Sign in through the Arcade, then tap your
-          name on the menu to bring your old progress over.</p>
-        <p class="hint">Local battles work without an account.</p>
-      </div>
-    </section>
-
     <!-- ============ VERSUS (loading / sync) ============ -->
     <section class="screen screen-center" id="screen-versus" aria-label="Match starting">
       <h2 class="vs-title">Match Starting…</h2>
@@ -126,25 +117,8 @@
         <button class="btn btn-back" data-go="screen-menu">‹ Back</button>
         <h2>Social</h2>
       </header>
-      <div class="settings-tabs">
-        <button class="btn tab-btn is-on" id="tab-friends" type="button">Friends</button>
-        <button class="btn tab-btn" id="tab-requests" type="button">Requests</button>
-        <button class="btn tab-btn" id="tab-addfriends" type="button">Add Friends</button>
-      </div>
-      <div id="panel-friends">
-        <ul class="lobby-list" id="friends-list"></ul>
-      </div>
-      <div id="panel-requests" hidden>
-        <ul class="lobby-list" id="requests-list"></ul>
-      </div>
-      <div id="panel-addfriends" hidden>
-        <div class="search-row">
-          <input type="text" id="friend-search" maxlength="32" placeholder="Arcade name"
-                 autocomplete="off" autocapitalize="off">
-          <button class="btn" id="friend-search-btn" type="button">Search</button>
-        </div>
-        <ul class="lobby-list" id="friend-results"></ul>
-      </div>
+      <p class="hint brothers-note" id="friends-note">Every Brothers Arcade member who plays Tank Brawl shows up here.</p>
+      <ul class="lobby-list" id="friends-list"></ul>
     </section>
 
     <!-- ============ SETTINGS ============ -->
@@ -181,11 +155,6 @@
           <label for="dnd-toggle">Do Not Disturb</label>
           <input type="checkbox" id="dnd-toggle">
           <span class="vol-val" id="dnd-bell">🔔</span>
-        </div>
-        <div class="vol-row dnd-row">
-          <label for="noreq-toggle">Block friend requests</label>
-          <input type="checkbox" id="noreq-toggle">
-          <span class="vol-val">🚫</span>
         </div>
       </div>
     </section>
@@ -341,30 +310,6 @@
     <button class="btn btn-small" id="notice-yes" type="button">OK</button>
     <button class="btn btn-small notice-x" id="notice-no" type="button">✕</button>
   </div>
-  <div id="account-modal" class="acct-modal" hidden>
-    <div class="acct-card">
-      <button class="acct-x" id="acct-x" type="button" aria-label="Close">✕</button>
-      <h3>Account — <span id="acct-who"></span></h3>
-      <p class="acct-note">Signed in with <b>Brothers Arcade</b>. Your name comes from your
-        Arcade account — change it there and it updates here the next time you play from the Arcade.</p>
-      <div class="acct-import" id="acct-import">
-        <label class="acct-label" for="acct-old-ident">Had a Tank Brawl account before?</label>
-        <p class="acct-note">Bring its XP, tags, colours, patterns, upgrades and friends over —
-          once. Use the email (or username) and password you used to sign in to Tank Brawl.</p>
-        <input type="text" id="acct-old-ident" placeholder="old email or username"
-               autocomplete="username" autocapitalize="off">
-        <input type="password" id="acct-old-pass" placeholder="old password"
-               autocomplete="current-password">
-        <button class="btn btn-go" id="acct-import-go" type="button">BRING IT OVER</button>
-      </div>
-      <p class="acct-imported" id="acct-imported" hidden>Old Tank Brawl progress brought over ✓</p>
-      <p class="acct-msg" id="acct-msg"></p>
-      <div class="acct-actions">
-        <button class="btn" id="acct-logout" type="button">SIGN OUT</button>
-        <button class="btn btn-go" id="acct-close" type="button">CLOSE</button>
-      </div>
-    </div>
-  </div>
   <!-- Brothers Arcade sign-in. The Arcade opens the game with
        #arcade_pass=… on the address; takePass() lifts it off (so it
        never gets bookmarked) before the game boots, and social.js
@@ -384,6 +329,19 @@
         }
       }
       window.__arcadePass = pass;
+      // Accounts live on the Arcade: no pass and no saved session means
+      // nobody is signed in, so go to the Arcade to sign in there.
+      var session = false;
+      try {
+        var saved = JSON.parse(localStorage.getItem("tank.account.v1"));
+        session = !!(saved && saved.arcade && saved.session);
+      } catch (e) { session = false; }
+      if (!pass && !session) {
+        location.replace("https://brothers-arcade.netlify.app");
+      } else if (!pass) {
+        // A returning player: show the game now; social.js re-checks.
+        document.documentElement.classList.add("signed-in");
+      }
     })();
   </script>
   <script type="module" src="js/main.js"></script>
