@@ -18,8 +18,9 @@ up to eight tanks. Accounts are Brothers Arcade accounts.
 | **Firebase Realtime Database** | Online lobbies, player profiles (progress), friends |
 | **localStorage** | Saves each player's keybinds and settings on their device |
 
-Local battles work with zero setup — Firebase is only loaded when
-someone opens an online screen.
+Everything, local battles included, needs a Brothers Arcade sign-in:
+with no pass and no saved session the page sends the player to the
+Arcade. Firebase itself is only loaded once someone is signed in.
 
 ## Run it locally
 
@@ -31,7 +32,9 @@ python3 -m http.server 8080
 npx serve
 ```
 
-Then open http://localhost:8080
+Then open http://localhost:8080 — note that without the
+`/arcade-login` function (it only runs on Netlify, or with
+`netlify dev`) a local copy can't sign in and goes to the Arcade.
 
 ## Firebase setup (~5 min, needed for online play only)
 
@@ -44,7 +47,6 @@ Then open http://localhost:8080
      "rules": {
        "lobbies": { ".read": true, ".write": true },
        "users":   { ".read": true, ".write": true },
-       "uids":    { ".read": true, ".write": true },
        "names":   { ".read": true, ".write": true }
      }
    }
@@ -56,13 +58,13 @@ Then open http://localhost:8080
    > access.
 
    Players sign in through Brothers Arcade, not Firebase, so these
-   rules must NOT require a Firebase sign-in (`auth != null`). `uids` is
-   only read by the one-time import of old accounts. The old `queue`
-   rule can be deleted — the 1v1 queue is gone.
+   rules must NOT require a Firebase sign-in (`auth != null`). If your
+   `users` rule checks the key's format, it must also allow keys that
+   start with `arc_` (Arcade accounts). The old `uids`, `queue`, `duos`
+   and `leaderboard` rules are no longer used.
 
-4. **Keep Email/Password sign-in enabled** (Build → Authentication)
-   for now: it's what lets players bring an old Tank Brawl account over
-   to their Arcade account, once. New sign-ups no longer happen there.
+4. Firebase Authentication (Email/Password) is no longer used and can
+   be turned off.
 5. **Project settings (gear icon) → Your apps → Web (`</>`)** → register an app.
 6. Copy the `firebaseConfig` object it shows you into
    `js/firebase-config.js`, replacing the placeholders. (Firebase web
@@ -84,13 +86,15 @@ open the game directly.
 - A player's profile is keyed by their Arcade id (`users/arc_<id>`), so
   progress follows them to every device.
 - Their name is always their Arcade name — it's re-read every time they
-  play from the Arcade. Friend search looks names up through
-  `names/~arcade/{name}`; Arcade names aren't unique, so every match is
-  listed with its emoji.
+  play from the Arcade. The menu shows it as a plain label.
+- Friends are automatic: Brothers Arcade is a private group, so every
+  member who has played Tank Brawl is on everyone's Social list (the
+  roster lives at `names/~members`). No search, no friend requests.
+  Lobby invites and "ask to join" still work.
 - "Playing Tank Brawl" shows in the Arcade while the game is open.
-- Old Tank Brawl accounts can be brought over **once** from the account
-  panel (tap your name on the menu): XP and tags add together, colours,
-  patterns and upgrades carry over, and friendships move across.
+- Not signed in → the game doesn't start; it goes to the Arcade. A
+  pass that fails shows the reason and a button back to the Arcade
+  (never an automatic bounce, so it can't loop).
 
 **Setup:** in the Arcade, turn on sign-in for the game and generate a
 key. In Netlify → Site configuration → Environment variables, add
@@ -194,7 +198,7 @@ js/main.js            screen router, toast, shared helpers
 js/settings.js        keybinds + audio settings (localStorage)
 js/local.js           offline join flow + bot seats
 js/online.js          Firebase lobby flow, bots, round/shot/death sync
-js/social.js          Arcade accounts, friends, invites, the tag economy, old-account import
+js/social.js          Arcade accounts, sign-in gate, the member roster, invites, the tag economy
 js/chat.js            lobby text chat
 js/versus.js          "match starting" card + ready sync
 js/shop.js            the shop UI (colours + patterns)
