@@ -26,15 +26,14 @@
         <div class="tank-row" id="menu-tanks" aria-hidden="true"></div>
       </div>
       <nav class="menu-grid">
-        <button class="btn btn-big" data-go="screen-duel">1v1</button>
         <button class="btn btn-big" data-go="screen-online">Custom</button>
         <button class="btn btn-big" data-go="screen-local">Local</button>
         <button class="btn btn-big" data-go="screen-shop">Shop</button>
         <button class="btn btn-big" data-go="screen-social">Social</button>
         <button class="btn btn-big" data-go="screen-settings">Settings</button>
-        <button class="btn btn-big" id="menu-login" type="button">👤 Log in</button>
+        <button class="btn btn-big" id="menu-login" type="button">👤 Sign in</button>
       </nav>
-      <p class="foot">v9.2.5</p>
+      <p class="foot">v9.3.0</p>
     </section>
 
     <!-- ============ OFFLINE ============ -->
@@ -75,52 +74,21 @@
       <button class="btn btn-big btn-go" id="local-start" disabled>Start battle</button>
     </section>
 
-    <!-- ============ LOG IN ============ -->
-    <section class="screen" id="screen-login" aria-label="Log in">
+    <!-- ============ SIGN IN (Brothers Arcade) ============ -->
+    <section class="screen" id="screen-login" aria-label="Sign in">
       <header class="bar">
         <button class="btn btn-back" data-go="screen-menu">‹ Back</button>
         <h2>Account</h2>
       </header>
-      <div class="settings-tabs">
-        <button class="btn tab-btn is-on" id="login-tab-in" type="button">SIGN IN</button>
-        <button class="btn tab-btn" id="login-tab-up" type="button">CREATE ACCOUNT</button>
+      <div class="form-col arcade-signin">
+        <p class="arcade-lead">Tank Brawl accounts now live on <b>Brothers&nbsp;Arcade</b>.</p>
+        <p class="hint">Play Tank Brawl from the Arcade and you're signed in automatically.
+          Your Arcade name becomes your name here, and your progress follows you to every device.</p>
+        <a class="btn btn-big btn-go" id="arcade-open" href="https://brothers-arcade.netlify.app">Open Brothers Arcade</a>
+        <p class="hint">Had a Tank Brawl account before? Sign in through the Arcade, then tap your
+          name on the menu to bring your old progress over.</p>
+        <p class="hint">Local battles work without an account.</p>
       </div>
-      <div class="form-col" id="login-form-in">
-        <input type="text" id="login-ident" placeholder="email or username"
-               autocomplete="username" autocapitalize="off">
-        <input type="password" id="login-pass" placeholder="password"
-               autocomplete="current-password">
-        <div class="form-row">
-          <button class="btn btn-go" id="login-signin" type="button">Sign in</button>
-          <button class="btn" id="login-forgot" type="button">RESET PASSWORD</button>
-        </div>
-      </div>
-      <div class="form-col" id="login-form-up" hidden>
-        <input type="email" id="signup-email" placeholder="email" autocomplete="email">
-        <input type="text" id="signup-name" placeholder="username"
-               maxlength="16" autocomplete="off" autocapitalize="off">
-        <input type="password" id="signup-pass" placeholder="password (6+ characters)"
-               autocomplete="new-password">
-        <div class="form-row">
-          <button class="btn btn-go" id="login-create" type="button">Create account</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ MATCH RESULTS ============ -->
-    <section class="screen screen-center" id="screen-results" aria-label="Match results">
-      <h2>Match Results</h2>
-      <div class="results-body" id="results-body"></div>
-      <!-- XP earned this match, filled in and animated by results.js -->
-      <div class="res-xp" id="results-xp" hidden>
-        <div class="res-xp-top">
-          <span class="res-xp-lvl">LEVEL 0</span>
-          <span class="res-xp-gain"></span>
-        </div>
-        <div class="res-xp-bar"><i></i></div>
-        <p class="res-xp-note"></p>
-      </div>
-      <button class="btn btn-big btn-go" id="results-continue" type="button">Continue</button>
     </section>
 
     <!-- ============ VERSUS (loading / sync) ============ -->
@@ -128,20 +96,6 @@
       <h2 class="vs-title">Match Starting…</h2>
       <div class="versus-body" id="versus-body"></div>
       <p class="hint vs-wait">Syncing players…</p>
-    </section>
-
-    <!-- ============ 1v1 ============ -->
-    <section class="screen screen-center" id="screen-duel" aria-label="1v1">
-      <header class="bar">
-        <button class="btn btn-back" data-go="screen-menu">‹ Back</button>
-        <h2>1v1</h2>
-        <button class="btn btn-small" data-go="screen-shop" aria-label="Shop">💀 Shop</button>
-      </header>
-      <div class="duel-card">
-        <p class="duel-blurb">One opponent, first to <b>3</b> round wins.</p>
-        <button class="btn btn-big btn-go" id="duel-queue" type="button">FIND MATCH</button>
-        <p class="hint" id="duel-status"></p>
-      </div>
     </section>
 
     <!-- ============ SOCIAL ============ -->
@@ -185,7 +139,7 @@
       </div>
       <div id="panel-addfriends" hidden>
         <div class="search-row">
-          <input type="text" id="friend-search" maxlength="16" placeholder="username"
+          <input type="text" id="friend-search" maxlength="32" placeholder="Arcade name"
                  autocomplete="off" autocapitalize="off">
           <button class="btn" id="friend-search-btn" type="button">Search</button>
         </div>
@@ -391,47 +345,47 @@
     <div class="acct-card">
       <button class="acct-x" id="acct-x" type="button" aria-label="Close">✕</button>
       <h3>Account — <span id="acct-who"></span></h3>
-      <label class="acct-label" for="acct-newname">Username</label>
-      <div class="acct-row">
-        <input type="text" id="acct-newname" maxlength="16" autocapitalize="off" autocomplete="off">
-        <button class="btn" id="acct-save" type="button">SAVE</button>
+      <p class="acct-note">Signed in with <b>Brothers Arcade</b>. Your name comes from your
+        Arcade account — change it there and it updates here the next time you play from the Arcade.</p>
+      <div class="acct-import" id="acct-import">
+        <label class="acct-label" for="acct-old-ident">Had a Tank Brawl account before?</label>
+        <p class="acct-note">Bring its XP, tags, colours, patterns, upgrades and friends over —
+          once. Use the email (or username) and password you used to sign in to Tank Brawl.</p>
+        <input type="text" id="acct-old-ident" placeholder="old email or username"
+               autocomplete="username" autocapitalize="off">
+        <input type="password" id="acct-old-pass" placeholder="old password"
+               autocomplete="current-password">
+        <button class="btn btn-go" id="acct-import-go" type="button">BRING IT OVER</button>
       </div>
-      <div class="acct-actions">
-        <button class="btn" id="acct-reset" type="button">RESET PASSWORD</button>
-        <button class="btn" id="acct-logout" type="button">LOG OUT</button>
-      </div>
+      <p class="acct-imported" id="acct-imported" hidden>Old Tank Brawl progress brought over ✓</p>
       <p class="acct-msg" id="acct-msg"></p>
-      <div class="acct-dev" id="acct-dev" hidden>
-        <p class="acct-dev-head">⚙ DEV TOOLS</p>
-        <div class="dev-row">
-          <span class="dev-label">Tags <b id="dev-tags">—</b></span>
-          <button class="btn btn-small" data-dev-tags data-delta="-10" type="button">−10</button>
-          <button class="btn btn-small" data-dev-tags data-delta="10" type="button">+10</button>
-        </div>
+      <div class="acct-actions">
+        <button class="btn" id="acct-logout" type="button">SIGN OUT</button>
+        <button class="btn btn-go" id="acct-close" type="button">CLOSE</button>
       </div>
-      <div class="acct-danger">
-        <button class="btn acct-danger-btn" id="acct-delete" type="button">DELETE ACCOUNT</button>
-        <div id="acct-delete-confirm" hidden>
-          <p class="acct-warn">
-            <b>This cannot be undone.</b> Your username, email, tags,
-            everything you've bought, your match records and your friends
-            list are erased for good, and the username is freed for
-            someone else.
-          </p>
-          <label class="acct-label" for="acct-pass">Enter your password to confirm</label>
-          <input type="password" id="acct-pass" autocomplete="current-password"
-                 placeholder="password">
-          <div class="acct-actions">
-            <button class="btn" id="acct-delete-cancel" type="button">CANCEL</button>
-            <button class="btn acct-danger-btn" id="acct-delete-go" type="button">
-              DELETE FOREVER
-            </button>
-          </div>
-        </div>
-      </div>
-      <button class="btn btn-go" id="acct-close" type="button">CLOSE</button>
     </div>
   </div>
+  <!-- Brothers Arcade sign-in. The Arcade opens the game with
+       #arcade_pass=… on the address; takePass() lifts it off (so it
+       never gets bookmarked) before the game boots, and social.js
+       checks it with the game's server route /arcade-login. If the
+       Arcade script can't load, the pass is read from the address
+       directly so sign-in still works. -->
+  <script src="https://brothers-arcade.netlify.app/arcade-login.js"></script>
+  <script>
+    (function () {
+      var pass = null;
+      try { if (window.ArcadeLogin) pass = window.ArcadeLogin.takePass(); } catch (e) { pass = null; }
+      if (!pass) {
+        var m = /(?:^|[#&])arcade_pass=([^&]+)/.exec(location.hash || "");
+        if (m) {
+          try { pass = decodeURIComponent(m[1]); } catch (e) { pass = m[1]; }
+          try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+        }
+      }
+      window.__arcadePass = pass;
+    })();
+  </script>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>

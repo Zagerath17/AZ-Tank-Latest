@@ -5,16 +5,17 @@ independently, fight through a maze that regenerates every round, and
 reshape it as you go — drop brick walls, lay mud, and close the arena
 down with a shrinking zone.
 
-Play offline against bots on one keyboard, matchmake a 1v1, or open a
-custom lobby for up to eight tanks.
+Play offline against bots on one keyboard, or open a custom lobby for
+up to eight tanks. Accounts are Brothers Arcade accounts.
 
 ## The stack (and who does what)
 
 | Piece | Job |
 |---|---|
 | **GitHub** | Source of truth for the code |
-| **Netlify** | Hosts the site (pure static files, no build step) |
-| **Firebase Realtime Database** | Online lobbies, 1v1 matchmaking, accounts, friends |
+| **Netlify** | Hosts the site (static files, no build step) **and** the `/arcade-login` function |
+| **Brothers Arcade** | Player accounts and sign-in, "Playing" presence |
+| **Firebase Realtime Database** | Online lobbies, player profiles (progress), friends |
 | **localStorage** | Saves each player's keybinds and settings on their device |
 
 Local battles work with zero setup — Firebase is only loaded when
@@ -44,8 +45,7 @@ Then open http://localhost:8080
        "lobbies": { ".read": true, ".write": true },
        "users":   { ".read": true, ".write": true },
        "uids":    { ".read": true, ".write": true },
-       "names":   { ".read": true, ".write": true },
-       "queue":   { ".read": true, ".write": true }
+       "names":   { ".read": true, ".write": true }
      }
    }
    ```
@@ -55,20 +55,48 @@ Then open http://localhost:8080
    > validate writes per player and lock `users` down to per-account
    > access.
 
-   Without the `users`/`uids` rules, logging in shows "Permission
-   denied". Without `queue`, the 1v1 search can't find anyone.
+   Players sign in through Brothers Arcade, not Firebase, so these
+   rules must NOT require a Firebase sign-in (`auth != null`). `uids` is
+   only read by the one-time import of old accounts. The old `queue`
+   rule can be deleted — the 1v1 queue is gone.
 
-4. **Accounts need Email/Password sign-in enabled:** Firebase console →
-   Build → **Authentication** → Get started → Sign-in method →
-   **Email/Password** → Enable. Sessions persist on each device until
-   the player logs out; logging out wipes their data from that device
-   (the cloud copy returns on the next login).
+4. **Keep Email/Password sign-in enabled** (Build → Authentication)
+   for now: it's what lets players bring an old Tank Brawl account over
+   to their Arcade account, once. New sign-ups no longer happen there.
 5. **Project settings (gear icon) → Your apps → Web (`</>`)** → register an app.
 6. Copy the `firebaseConfig` object it shows you into
    `js/firebase-config.js`, replacing the placeholders. (Firebase web
    keys are public identifiers, not secrets — committing them is
    normal. The rules are the lock.)
 7. Reload the site — the online screens now work.
+
+## Brothers Arcade sign-in
+
+Accounts live on Brothers Arcade. When a player presses Play on the
+Arcade, the game opens with `#arcade_pass=…` on the address.
+`index.html` loads the Arcade's `arcade-login.js`, lifts the pass off
+the address bar, and `js/social.js` posts it to **`/arcade-login`** —
+a Netlify Function (`netlify/functions/arcade-login.mjs`) that checks it
+with the Arcade using the secret key and returns the player plus a
+signed 30-day session, so a returning player stays signed in when they
+open the game directly.
+
+- A player's profile is keyed by their Arcade id (`users/arc_<id>`), so
+  progress follows them to every device.
+- Their name is always their Arcade name — it's re-read every time they
+  play from the Arcade. Friend search looks names up through
+  `names/~arcade/{name}`; Arcade names aren't unique, so every match is
+  listed with its emoji.
+- "Playing Tank Brawl" shows in the Arcade while the game is open.
+- Old Tank Brawl accounts can be brought over **once** from the account
+  panel (tap your name on the menu): XP and tags add together, colours,
+  patterns and upgrades carry over, and friendships move across.
+
+**Setup:** in the Arcade, turn on sign-in for the game and generate a
+key. In Netlify → Site configuration → Environment variables, add
+`ARCADE_LOGIN_KEY` with that key, then redeploy. Never put the key in
+the code or commit it. Regenerating it signs everyone out once; they
+just open the game from the Arcade again.
 
 ## Deploy: GitHub → Netlify
 
@@ -84,7 +112,9 @@ git push -u origin main
 Then on https://app.netlify.com → **Add new site → Import an existing
 project** → pick the repo. Leave the build command **empty**; the
 included `netlify.toml` already sets the publish directory to the repo
-root. Every push to `main` auto-deploys.
+root and Netlify picks up `netlify/functions/` on its own. Every push to
+`main` auto-deploys. (Drag-and-drop deploys don't include functions —
+deploy from Git or the Netlify CLI.)
 
 ## Default controls (rebindable in Settings)
 
@@ -113,19 +143,18 @@ controls fire straight ahead. The game plays in landscape.
 
 ## Game modes
 
-- **1v1** — matchmade. Join the queue and you're paired with whoever
-  has been waiting longest; there's no rating and no skill-based
-  matching. First to **3** round wins. Kills pay tags for the shop.
 - **Custom** — create a lobby, share the 4-digit code, up to **8**
   tanks. The host picks map sizes, which abilities are in rotation, how
-  many can be on the field, and whether the closing zone is on.
+  many can be on the field, and whether the closing zone is on. Every
+  kill of another **player** pays 1 tag and 10 XP straight away (bot
+  kills pay nothing).
 - **Local** — up to **4** players on one keyboard, plus bots. Seat 1
   starts as a human; anyone else joins by pressing their own fire key,
   even taking over a bot mid-match.
 
 ## The shop
 
-Kills pay **tags** (💀), and tags are the only currency. What you can
+Player kills in custom lobbies pay **tags** (💀), and tags are the only currency. What you can
 *buy* depends on what you already own, not on how good you are:
 
 - Each shade needs the same hue one step back:
@@ -137,28 +166,9 @@ Kills pay **tags** (💀), and tags are the only currency. What you can
   is unbroken — Slate is what comes after Neon Blue.
 - The six paid primaries (orange, yellow, green, blue, indigo, violet)
   are open from the start.
-- A **material** needs its whole family finished — Bronze wants every
-  primary, Silver every dark, Gold every light, Platinum every pastel,
-  Diamond every neon.
-- **Ruby** caps the Greyscale shelf, the same way the other five cap
-  theirs — and since Greyscale is the end of every hue's chain, it still
-  sits at the very bottom of the shop.
 
-The materials aren't colours with an effect painted on top, and they
-aren't patterns either: each is a SINGLE flat colour, and everything you
-see on it is lighting. `js/material.js` shades every pixel from a real
-surface — normals taken from the hull's own signed distance field, a
-Cook-Torrance microfacet BRDF (GGX distribution, Smith masking, Schlick
-Fresnel), and an environment sampled by the reflection vector. What
-separates gold from silver is F0; what separates polished from satin is
-roughness; what separates a stone from a metal is that light travels
-through the stone. Nothing is decorated or drawn on top.
-
-None of it is animated. Every material is baked once per orientation
-into a cached tile, so a parked tank is perfectly still while a turning
-one sweeps its reflection as real metal does — and painting a tank costs
-one image draw rather than the hundred-odd canvas operations the earlier
-imitation needed.
+Every paint is a plain colour — the special materials (Bronze, Silver,
+Gold, Platinum, Diamond, Ruby) were removed.
 
 **Patterns** are pure economy: no gates and no prerequisites, just a
 price. A two-tone pattern is worn with any two colours you own. There
@@ -183,21 +193,20 @@ css/style.css         styles (mobile-first)
 js/main.js            screen router, toast, shared helpers
 js/settings.js        keybinds + audio settings (localStorage)
 js/local.js           offline join flow + bot seats
-js/duel.js            1v1 queue and matchmaking
 js/online.js          Firebase lobby flow, bots, round/shot/death sync
-js/social.js          accounts, friends, invites, the tag economy
+js/social.js          Arcade accounts, friends, invites, the tag economy, old-account import
 js/chat.js            lobby text chat
-js/versus.js          head-to-head loading card + win/loss records
-js/results.js         post-match scoreboard + tag payout
+js/versus.js          "match starting" card + ready sync
 js/shop.js            the shop UI (colours + patterns)
 js/skins.js           paint catalogue, prices, the unlock chain
-js/material.js        static material shading for the special paints
+js/material.js        static paint shading (lighting)
 js/palette.js         control slots + colour lookup for the renderer
-js/tanksprite.js      canvas tank previews (shop, versus, scoreboard)
+js/tanksprite.js      canvas tank previews (shop, versus)
 js/maze.js            seeded RNG, maze generation, wall + ray geometry
 js/weapons.js         pickups: laser, machine gun, homing rocket, cannon
 js/game.js            arena: movement, shooting, rounds, collision
 js/ai.js              bot drivers (easy / medium / hard / impossible)
+netlify/functions/arcade-login.mjs   Brothers Arcade sign-in (holds the secret key)
 js/audio.js           music + sound effects
 js/firebase-config.js paste your Firebase config here
 netlify.toml          Netlify config (no build step)
@@ -236,8 +245,8 @@ netlify.toml          Netlify config (no build step)
 - **Hitboxes**: tanks collide as true oriented rectangles matching their
   drawn treads (SAT physics), so shots skimming a tank's side genuinely
   miss, and rotation can be blocked by a nearby wall.
-- **Closing zone**: in 1v1 it always runs; in custom lobbies the host
-  decides. Cells at the rim turn red and start dealing damage, so a
+- **Closing zone**: in custom lobbies the host
+  decides; offline it's set on the Local screen. Cells at the rim turn red and start dealing damage, so a
   stalemate can't last.
 
 ## Bots

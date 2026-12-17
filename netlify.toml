@@ -2,6 +2,12 @@
 [build]
   publish = "."
 
+# Server code. The Brothers Arcade sign-in check lives here because it
+# holds the secret key (ARCADE_LOGIN_KEY, set in Netlify's environment
+# variables — never in the code). Served at /arcade-login.
+[functions]
+  directory = "netlify/functions"
+
 # Never cache HTML so deploys show up immediately.
 [[headers]]
   for = "/index.html"
