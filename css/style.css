@@ -93,13 +93,13 @@ body {
     min-width: 420px;
     gap: 16px;
   }
-  /* Seven buttons in two columns leaves the account button stranded in
-     the left-hand column. Span it across both so it sits centred on the
-     bottom row, under Social and Settings. */
+  /* Six buttons fill two columns evenly; the account button sits
+     beside Settings on the bottom row. Long Arcade names are clipped
+     rather than widening the grid. */
   #screen-menu .menu-grid #menu-login {
-    grid-column: 1 / -1;
-    justify-self: center;
-    min-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   #screen-menu .foot { position: absolute; bottom: 16px; left: 0; right: 0; }
 }
@@ -129,7 +129,6 @@ body {
   /* Content screens: cap width and center so forms/lists/boards sit
      in a tidy column rather than stretching edge-to-edge. */
   #screen-online.is-active,
-  #screen-duel.is-active,
   #screen-social.is-active,
   #screen-settings.is-active,
   #screen-local.is-active {
@@ -920,14 +919,6 @@ body {
 .lobby-popover { margin-bottom: 10px; outline: 2px solid rgba(255,255,255,.15); border-radius: 12px; }
 .dnd-row input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--red, #ff5147); justify-self: start; }
 
-/* ---- 1v1 screen ---- */
-.duel-card {
-  display: flex; flex-direction: column; align-items: center; gap: 14px;
-  max-width: 520px; margin: 0 auto; text-align: center;
-}
-.duel-blurb { color: #9aa3b2; line-height: 1.5; margin: 0; }
-.duel-blurb b { color: #e7ecf5; }
-
 /* ---- notice banner: drops from the top, works on every screen ---- */
 .notice {
   position: fixed;
@@ -1222,56 +1213,6 @@ body {
 .btn-link:hover { color: #a9caff; }
 .btn-link:disabled { opacity: .5; cursor: default; }
 
-/* ---- post-match scoreboard ---- */
-.results-body { width: min(94vw, 560px); margin: 4px auto 14px; }
-.res-winner {
-  text-align: center;
-  font-family: "Black Ops One", system-ui;
-  font-size: clamp(1.2rem, 4vw, 1.8rem);
-  margin: 0 0 14px;
-  letter-spacing: .04em;
-}
-.res-winner.res-win { color: #ffd23f; text-shadow: 0 2px 10px rgba(255,210,63,.4); }
-.res-winner.res-lose { color: #9aa3b2; }
-.res-head, .res-row {
-  display: grid;
-  grid-template-columns: 1fr 4.5rem 4rem 4.5rem;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-}
-/* Rows carry a little animated tank sprite before the name; the header
-   has no sprite, so give it a matching leading spacer via the name col. */
-.res-row { grid-template-columns: 2rem 1fr 4.5rem 4rem 4.5rem; }
-.res-head { grid-template-columns: 2rem 1fr 4.5rem 4rem 4.5rem; }
-.res-head span:first-child { grid-column: 1 / 3; }
-.res-sprite { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; }
-.res-sprite .tank-canvas { width: 30px; height: 30px; }
-.res-head {
-  font-family: "Chakra Petch", system-ui;
-  font-size: .7rem;
-  text-transform: uppercase;
-  letter-spacing: .1em;
-  color: #808896;
-  border-bottom: 1px solid var(--rivet);
-}
-.res-head span:not(:first-child), .res-row .res-stat { text-align: center; }
-.res-rows { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
-.res-row {
-  border-radius: 8px;
-  background: rgba(255,255,255,.03);
-  border-left: 4px solid var(--tank, #808896);
-}
-.res-row.res-me { background: rgba(127,176,255,.12); }
-.res-row.team-0 { border-left-color: #4a9eff; }
-.res-row.team-1 { border-left-color: #ff6a4d; }
-.res-name { display: flex; align-items: center; gap: 6px; font-family: "Chakra Petch", system-ui; font-weight: 600; }
-.res-stat b { font-family: "Black Ops One", system-ui; font-size: 1.05rem; }
-.res-stat em { display: block; font-size: .55rem; font-style: normal; color: #808896; letter-spacing: .08em; }
-/* Tags earned is the only thing a match pays out, so it gets the
-   winner's green rather than sitting grey with the other stats. */
-.res-tags b { color: #4bd08a; }
-
 /* account settings modal */
 .acct-modal {
   position: fixed; inset: 0; z-index: 60;
@@ -1315,13 +1256,6 @@ body {
 }
 .acct-x:hover { background: rgba(60, 68, 84, 0.95); }
 .acct-label { display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .1em; color: #808896; margin-bottom: 5px; }
-.acct-row { display: flex; gap: 8px; margin-bottom: 14px; }
-.acct-row input {
-  flex: 1; min-width: 0;
-  padding: 10px 12px; border-radius: 8px;
-  border: 1px solid var(--rivet); background: #0f1218; color: var(--chalk);
-  font-family: "Chakra Petch", system-ui; letter-spacing: .04em;
-}
 .acct-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .acct-actions .btn { flex: 1; }
 .acct-msg { min-height: 1.1em; margin: 6px 0 12px; font-size: .85rem; }
@@ -1342,40 +1276,6 @@ body {
 #set-max { width: 100%; margin: 2px 0 4px; accent-color: #4bd08a; }
 #set-note { min-height: 1.1em; }
 
-/* account settings — danger zone */
-.acct-danger {
-  margin-top: 4px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 106, 77, .28);
-}
-.acct-danger-btn {
-  border-color: #ff6a4d;
-  color: #ffb9ab;
-}
-.acct-danger-btn:hover:not(:disabled) { background: rgba(255, 106, 77, .16); }
-.acct-danger-btn:disabled { opacity: .5; cursor: default; }
-#acct-delete { width: 100%; }
-.acct-warn {
-  margin: 10px 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: rgba(255, 106, 77, .1);
-  border: 1px solid rgba(255, 106, 77, .3);
-  font-size: .85rem;
-  line-height: 1.45;
-  color: #ffd4cb;
-}
-.acct-warn b { color: #ff8f78; }
-#acct-pass {
-  width: 100%;
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  border-radius: 8px;
-  border: 1px solid var(--rivet);
-  background: #0f1218;
-  color: var(--chalk);
-  font-family: "Chakra Petch", system-ui;
-}
 
 /* ---------- shop ---------- */
 .tag-purse {
@@ -1401,20 +1301,6 @@ body {
 }
 .shop-group { margin-bottom: 18px; }
 .shop-group.locked { opacity: .72; }
-/* The materials shelf is the end of every chain, so it gets a warm
-   metallic frame rather than sitting flush with the colour shelves. */
-.shop-group-material {
-  border: 1px solid rgba(212, 175, 55, .34);
-  border-radius: 12px;
-  padding: 10px 12px 4px;
-  background:
-    radial-gradient(120% 80% at 50% -10%, rgba(212, 175, 55, .12), transparent 70%),
-    rgba(212, 175, 55, .035);
-}
-.shop-group-material .shop-group-head span:first-child {
-  color: #e8c96a;
-  text-shadow: 0 0 12px rgba(212, 175, 55, .4);
-}
 /* What a locked tile is still waiting on. */
 .shop-need {
   display: block;
@@ -1548,41 +1434,6 @@ body {
 .pattern-picker-actions .btn { flex: 1; }
 
 /* account settings — dev tools (only ever rendered for dev accounts) */
-.acct-dev {
-  margin: 4px 0 12px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid #4b3fd1;
-  background: rgba(75, 63, 209, .1);
-}
-.acct-dev-head {
-  margin: 0 0 8px;
-  font-family: "Black Ops One", system-ui;
-  font-size: .72rem;
-  letter-spacing: .1em;
-  color: #a89cff;
-}
-.dev-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-.dev-label {
-  flex: 1;
-  font-size: .78rem;
-  letter-spacing: .04em;
-  color: #c3cbd9;
-}
-.dev-label b { color: #fff; }
-.dev-note {
-  margin: 6px 0 0;
-  font-size: .7rem;
-  letter-spacing: .04em;
-  color: #8b93a3;
-}
-
-
 /* ---------- multi-kill banner ---------- */
 /* Sits across the top of the arena. Punches in, holds, fades out. The
    tint climbs with the streak so a Penta reads hotter than a Double. */
@@ -1749,19 +1600,6 @@ body {
 .up-buy { min-width: 46px; }
 .up-reset-line { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; }
 
-/* XP gain on the results screen */
-.res-xp { margin: 10px 0 4px; padding: 10px 12px;
-  border: 1px solid rgba(120, 132, 156, .28); border-radius: 12px; }
-.res-xp-top { display: flex; justify-content: space-between; align-items: baseline; }
-.res-xp-lvl { font-family: "Black Ops One", system-ui; color: #e7ecf5; }
-.res-xp-gain { color: #4bd08a; font-size: .8rem; }
-.res-xp-bar { height: 10px; margin-top: 7px; border-radius: 5px; overflow: hidden;
-  background: rgba(10, 12, 17, .55); border: 1px solid rgba(120, 132, 156, .3); }
-.res-xp-bar > i { display: block; height: 100%;
-  background: linear-gradient(90deg, #4bd08a, #7ee6b0); width: 0; }
-.res-xp-note { margin-top: 6px; font-size: .62rem; color: #8b93a3; min-height: 1em; }
-.res-xp-note.pop { color: #ffd23f; }
-
 /* allocated points under each tank on the versus card */
 .vs-perks { margin-top: 6px; display: grid; gap: 2px; justify-items: center; }
 .vs-perk { font-size: .55rem; color: #9aa3b2; letter-spacing: .02em; }
@@ -1821,3 +1659,23 @@ body {
   color: #fff;
 }
 .shop-tile.is-second { border-color: #2f7bff; }
+
+/* Brothers Arcade sign-in + account panel */
+.arcade-signin { margin: 12px auto 0; text-align: center; align-items: center; }
+.arcade-signin .hint { max-width: 420px; line-height: 1.5; }
+.arcade-lead { font-family: "Black Ops One", system-ui; letter-spacing: .04em; font-size: 1.05rem; margin: 0; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.acct-note { margin: 0 0 12px; font-size: .82rem; line-height: 1.45; color: #9aa3b2; }
+.acct-note b { color: #e7ecf5; }
+.acct-import {
+  display: flex; flex-direction: column; gap: 8px;
+  margin: 0 0 6px; padding: 12px; border-radius: 10px;
+  border: 1px solid rgba(120, 132, 156, .28);
+}
+.acct-import .acct-note { margin: 0; }
+.acct-import input {
+  width: 100%; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--rivet); background: #0f1218; color: var(--chalk);
+  font-family: "Chakra Petch", system-ui;
+}
+.acct-imported { margin: 0 0 6px; color: #4bd08a; font-size: .85rem; }
