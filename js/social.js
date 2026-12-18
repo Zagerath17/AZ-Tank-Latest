@@ -1,5 +1,5 @@
 // ================================================================
-// social.js — accounts, friends, and invitations.
+// social.js — the signed-in account, presence and invitations.
 //
 // ACCOUNTS LIVE ON BROTHERS ARCADE. There is no in-game sign-up,
 // password or account panel. The Arcade opens the game with a one-time
@@ -19,21 +19,27 @@
 //     color, pattern, patColors,      // equipped paint
 //     tags, owned, ownedPatterns,     // the shop
 //     xp, upgrades,                   // progression
-//     status, lobby, lastSeen, dnd,   // presence
-//     joinreqs: { fromKey: ts },          // "let me into your lobby"
-//     invites:  { fromKey: {code, at} },  // "join my lobby"
+//     status, activity, lobby,        // what friends see (overlay.js)
+//     lastSeen, dnd,
+//     invites: { fromKey: {code, at} },  // "join my lobby"
 //   }
 //   names/~members/{key}: true        // everyone who has signed in
 //
-// FRIENDS: Brothers Arcade is a private group, so every member who has
-// played Tank Brawl is everyone else's friend automatically — no
-// search, no requests. The roster above is that list.
+// FRIENDS, MESSAGES, INVITES: the Brothers Arcade overlay (Shift + Tab,
+// js/overlay.js), wired to this game by js/overlay-link.js. Every
+// member who has played is everyone's friend; there is no friends
+// screen any more.
 //
-// Notifications surface as a drop-down banner that works on every
-// screen, including mid-game.
+// "PLAYING TANK BRAWL" on the Arcade: this page checks in with the
+// Arcade every minute while it's open (visible or not), and when the
+// page closes it says goodbye through /arcade-presence, which tells the
+// Arcade at once (DELETE) — see startArcadePresence below.
+//
+// Invites surface as a drop-down banner that works on every screen,
+// including mid-game.
 // ================================================================
 
-import { toast, tankSVG, hydrateTankIcons, onEnter, onLeave, paintVar, esc } from "./main.js";
+import { toast } from "./main.js";
 import {
   SKINS, DEFAULT_SKIN, PATTERNS, DEFAULT_PATTERN, patternColors,
   isFreeSkin, skinUnlocked, lockReason,
@@ -47,7 +53,8 @@ import {
 // Reset marker: new Arcade accounts start stamped with the current
 // version.
 const WIPE_VERSION = 3;
-import { ensureFirebase, joinLobby, lobbyInfo, MAX_PLAYERS } from "./online.js";
+import { ensureFirebase, joinFriendLobby } from "./online.js";
+import * as overlayLink from "./overlay-link.js";
 import { sfx } from "./audio.js";
 
 const LS_NAME = "tank.account.v1";
@@ -58,13 +65,12 @@ const LS_VOICE = "tank.voice.v1";
 // Where the Arcade lives, and the game's own sign-in route.
 const ARCADE_URL = "https://brothers-arcade.netlify.app";
 const LOGIN_ROUTE = "/arcade-login";
+const PRESENCE_ROUTE = "/arcade-presence";
+const LS_PRESENCE = "arcade_presence_token"; // (the same key arcade-login.js uses)
+const PRESENCE_EVERY_MS = 60000;
 // The member roster (see the header). Nested under the existing
-// `names` node so no new database rule is needed; "~" can't appear in
-// an old username, so it can't collide with one. names/~arcade is the
-// name index from v9.3 — read once more so members who signed in
-// before the roster existed are still listed.
-const ROSTER = "names/~members";
-const OLD_INDEX = "names/~arcade";
+// `names` node so no new database rule is needed.
+export const ROSTER = "names/~members";
 
 let blocks = {}; // key → true, mirrored to the account
 try { blocks = JSON.parse(localStorage.getItem(LS_BLOCKS)) || {}; } catch (e) { blocks = {}; }
@@ -100,7 +106,7 @@ function cleanName(name) {
 }
 
 // The account key for an Arcade player.
-function arcadeKeyOf(id) {
+export function arcadeKeyOf(id) {
   return `arc_${String(id).replace(/[.$#[\]/\u0000-\u001f\u007f]/g, "_")}`;
 }
 
@@ -131,15 +137,53 @@ function takeArcadePass() {
   return typeof p === "string" && p ? p : null;
 }
 
-// Show "Playing Tank Brawl" in the Arcade while the game is open. With
-// a token (fresh from a pass) it starts a new check-in; without one the
-// Arcade reuses the token it remembered on this device.
+// "Playing Tank Brawl" in the Arcade, for as long as the game is open.
+// The page checks in itself — every minute, visible or not (the
+// Arcade's own startPresence pauses while the tab is hidden, which made
+// "Playing" come and go). Closing the page says goodbye through the
+// game's server, which ends "Playing" at once. With a token (fresh from
+// a pass) it's remembered on this device; without one the saved one is
+// used. A 401 means it expired: forgotten until the next Arcade sign-in.
+let presenceTimer = 0;
+let byeHooked = false;
+function presenceToken() {
+  try { return localStorage.getItem(LS_PRESENCE) || null; } catch (e) { return null; }
+}
+function checkIn() {
+  const token = presenceToken();
+  if (!token) return;
+  fetch(`${ARCADE_URL}/api/presence`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+    keepalive: true,
+  }).then((r) => {
+    if (r.status === 401) {
+      try { if (localStorage.getItem(LS_PRESENCE) === token) localStorage.removeItem(LS_PRESENCE); } catch (e) {}
+    }
+  }).catch(() => { /* the Arcade is unreachable: next minute */ });
+}
 function startArcadePresence(token) {
-  try {
-    if (!window.ArcadeLogin?.startPresence) return;
-    if (token) window.ArcadeLogin.startPresence(token);
-    else window.ArcadeLogin.startPresence();
-  } catch (e) { /* presence is cosmetic */ }
+  if (token) { try { localStorage.setItem(LS_PRESENCE, token); } catch (e) {} }
+  if (!presenceToken()) return;
+  clearInterval(presenceTimer);
+  checkIn();
+  // (a reload's goodbye can reach the Arcade just after this page's
+  // first check-in; a second one a moment later puts "Playing" back)
+  setTimeout(checkIn, 8000);
+  presenceTimer = setInterval(checkIn, PRESENCE_EVERY_MS);
+  if (!byeHooked) {
+    byeHooked = true;
+    window.addEventListener("pagehide", (e) => {
+      if (e.persisted) return;            // (kept in the back/forward cache)
+      const t = presenceToken();
+      if (!t) return;
+      try {
+        navigator.sendBeacon(PRESENCE_ROUTE, new Blob([JSON.stringify({ token: t, stop: true })], { type: "application/json" }));
+      } catch (err) { /* the Arcade's own timeout ends it */ }
+    });
+    window.addEventListener("pageshow", (e) => { if (e.persisted) checkIn(); });
+  }
 }
 
 // Turn a stored profile into the in-memory account, dropping anything
@@ -158,7 +202,7 @@ function toAccount(key, prof, player, session) {
     arcade: true,
     arcadeId: player.id,
     name: cleanName(player.name),
-    photo: player.photo ?? null,
+    photo: player.photo ?? prof.photo ?? null,
     emoji: player.emoji ?? null,
     session,
     importedFrom: prof.importedFrom ?? null,
@@ -179,8 +223,8 @@ function saveAccount() {
 }
 
 // A verified Arcade player becomes the signed-in account: create the
-// profile on first sight, and always bring the name (and avatar) in
-// line with the Arcade, re-indexing it for friend search.
+// profile on first sight, and always bring the name (and picture) in
+// line with the Arcade.
 async function adoptArcadePlayer(player, session) {
   const key = arcadeKeyOf(player.id);
   const name = cleanName(player.name);
@@ -194,9 +238,11 @@ async function adoptArcadePlayer(player, session) {
   const updates = {
     [`users/${key}/name`]: name,
     [`users/${key}/arcadeId`]: String(player.id),
-    [`users/${key}/photo`]: player.photo ?? null,
     [`users/${key}/emoji`]: player.emoji ?? null,
   };
+  // The picture comes with a fresh Arcade sign-in only (a session
+  // refresh carries none): keep the stored one otherwise.
+  if ("photo" in player) updates[`users/${key}/photo`] = player.photo ?? null;
   // The roster entry is written separately, so a database rule that
   // rejects it costs the friends list, not the whole sign-in.
   const roster = { [`${ROSTER}/${key}`]: true };
@@ -226,6 +272,7 @@ async function adoptArcadePlayer(player, session) {
   }
   await goOnline();
   refreshLoginButton();
+  overlayLink.start(account);
   return account;
 }
 
@@ -234,6 +281,7 @@ async function adoptArcadePlayer(player, session) {
 function signOut() {
   if (account) setStatus("offline");
   stopListening();
+  overlayLink.stop();
   account = null;
   localStorage.removeItem(LS_NAME);
   localStorage.removeItem(LS_DND);
@@ -283,12 +331,14 @@ async function goOnline() {
     const meRef = f.ref(f.db, `users/${account.key}`);
     await f.update(meRef, {
       status: "online",
+      activity: null,
       lobby: null,
       dnd: getDnd(),
       lastSeen: f.serverTimestamp(),
     });
-    f.onDisconnect(f.ref(f.db, `users/${account.key}/status`)).set("offline");
-    f.onDisconnect(f.ref(f.db, `users/${account.key}/lobby`)).set(null);
+    lastStatus = "online|||";
+    // Closing the game (or losing the connection): offline, stamped.
+    f.onDisconnect(meRef).update({ status: "offline", activity: null, lobby: null, lastSeen: f.serverTimestamp() });
     startListening();
     startHeartbeat();
   } catch (e) { /* offline play still works */ }
@@ -309,17 +359,37 @@ function startHeartbeat() {
   heartbeatTimer = setInterval(beat, 60000);
 }
 
-// "online" | "offline" | "lobby" | "round" (lobbyCode only matters for "lobby")
-export function setStatus(status, lobbyCode = null) {
+// What friends see you doing (the overlay):
+//   "online"  in the menus          → "In menu"
+//   "lobby"   in a Custom lobby     → "In a Custom lobby"
+//   "round"   in a Custom match     → activity, e.g. "Playing Custom +2"
+//   "local"   a Local game          → "Playing Local"
+//   "offline"
+// lobbyCode only matters for "lobby" (it's how "Join their lobby"
+// finds you). The same value isn't written twice in a row.
+let lastStatus = "";
+export function setStatus(status, lobbyCode = null, activity = null) {
   if (!account) return;
   const key = account.key;
+  const lobby = status === "lobby" ? lobbyCode : null;
+  const sig = `${status}|${lobby ?? ""}|${activity ?? ""}|`;
+  overlayLink.selfStatus(status, activity);
+  if (sig === lastStatus) return;
+  lastStatus = sig;
   ensureFirebase()
     .then((f) => f.update(f.ref(f.db, `users/${key}`), {
       status,
-      lobby: status === "lobby" ? lobbyCode : null,
+      activity: activity ?? null,
+      lobby,
       lastSeen: f.serverTimestamp(),
     }))
-    .catch(() => {});
+    .catch(() => { lastStatus = ""; });
+}
+
+// The lobby you're in changed (online.js): the overlay's Invite / Kick
+// follow it.
+export function lobbyChanged(view) {
+  overlayLink.lobby(view);
 }
 
 /* ---------- the shop: tags, ownership, equipped paint ---------- */
@@ -630,119 +700,41 @@ function pumpBanner() {
   const timer = setTimeout(done, 14000); // banners don't nag forever
 }
 
-export async function toggleInvitePanel() {
-  const panel = document.getElementById("lobby-social-list");
-  if (!panel.hidden) { panel.hidden = true; return; }
-  const info = lobbyInfo();
-  if (!account || !info) return;
-  panel.hidden = false;
-  panel.innerHTML = `<li class="hint">Loading friends…</li>`;
-  try {
-    const f = await ensureFirebase();
-    const profiles = await brothers(f);
-    const invitable = profiles.filter((p) => p.status && p.status !== "offline" && p.lobby !== info.code);
-    if (!invitable.length) {
-      panel.innerHTML = `<li class="hint">No friends online right now.</li>`;
-      return;
-    }
-    const room = info.players < MAX_PLAYERS;
-    panel.innerHTML = invitable.map((p) => `
-      <li class="friend-row" style="${paintVar(p.color)}">
-        ${tankSVG({ color: p.color, pattern: p.pattern, patColors: p.patColors })}
-        <span class="friend-name">${esc(p.name ?? p.key)}</span>
-        <button class="btn btn-small" data-invite="${esc(p.key)}" ${room && !p.dnd ? "" : "disabled"}>
-          ${!room ? "LOBBY FULL" : p.dnd ? "DND" : "INVITE"}
-        </button>
-      </li>`).join("");
-    panel.querySelectorAll("[data-invite]").forEach((btn) => {
-      const p = invitable.find((x) => x.key === btn.dataset.invite) ?? { name: "them" };
-      btn.addEventListener("click", async () => {
-        try {
-          const f2 = await ensureFirebase();
-          await f2.set(f2.ref(f2.db, `users/${btn.dataset.invite}/invites/${account.key}`), {
-            code: lobbyInfo()?.code,
-            at: Date.now(),
-          });
-          toast(`Invite sent to ${p.name}.`);
-          btn.disabled = true;
-          // Job done — fold the list away again. Leaving it open covers
-          // the lobby roster, which is the thing you actually want to
-          // watch after inviting someone: their arrival.
-          panel.hidden = true;
-        } catch (e) { toast("Couldn't send the invite."); }
-      });
-    });
-  } catch (e) {
-    panel.innerHTML = `<li class="hint">Couldn't load friends.</li>`;
-  }
-}
-
 /* ---------- live listeners: join asks, invites ---------- */
 
-const seen = { joinreqs: new Set(), invites: new Set() };
+const seen = { invites: new Set() };
 
 function startListening() {
   stopListening();
+  const me = account?.key;
+  if (!me) return;
   ensureFirebase().then((f) => {
-    const listen = (node, handler) => {
-      const un = f.onValue(f.ref(f.db, `users/${account.key}/${node}`), (snap) => {
-        const val = snap.val() ?? {};
-        for (const [from, data] of Object.entries(val)) {
-          const tag = `${node}:${from}:${data?.at ?? data}`;
-          if (seen[node].has(tag)) continue;
-          seen[node].add(tag);
-          handler(from, data, f);
-        }
-      });
-      unsubs.push(un);
-    };
-
-    listen("joinreqs", (from, _d, fb2) => {
-      if (getDnd()) return; // join requests don't come through on DND
-      const info = lobbyInfo();
-      fb2.remove(fb2.ref(fb2.db, `users/${account.key}/joinreqs/${from}`)).catch(() => {});
-      if (!info) return; // not in a lobby any more — nothing to offer
-      fb2.get(fb2.ref(fb2.db, `users/${from}/name`)).then((s) => {
-        const who = s.val() ?? from;
-        // Accept walks them STRAIGHT into the lobby — no second
-        // handshake on their side.
-        showBanner(`${who} wants to join your lobby`, "ACCEPT", () => {
-          if (!lobbyInfo()) { toast("You're not in a lobby any more."); return; }
-          if (lobbyInfo().players >= MAX_PLAYERS) { toast("Your lobby is full."); return; }
-          fb2.set(fb2.ref(fb2.db, `users/${from}/invites/${account.key}`), {
-            code: lobbyInfo().code,
-            at: Date.now(),
-            auto: true, // they asked — accepting means they're IN
-          }).catch(() => {});
-        });
-      });
-    });
-
-    listen("invites", (from, data, fb2) => {
-      fb2.remove(fb2.ref(fb2.db, `users/${account.key}/invites/${from}`)).catch(() => {});
-      if (!data?.code) return;
-      if (data.auto) {
-        // This is the answer to OUR join request — straight in.
-        joinLobby(String(data.code))
-          .then(() => toast("They accepted — you're in!"))
-          .catch((e) => toast(e?.message ?? "Couldn't join that lobby."));
-        return;
+    if (account?.key !== me) return;
+    const un = f.onValue(f.ref(f.db, `users/${me}/invites`), (snap) => {
+      const val = snap.val() ?? {};
+      for (const [from, data] of Object.entries(val)) {
+        const tag = `${from}:${data?.at ?? data}`;
+        if (seen.invites.has(tag)) continue;
+        seen.invites.add(tag);
+        f.remove(f.ref(f.db, `users/${me}/invites/${from}`)).catch(() => {});
+        if (!data?.code || data.kind === "duo") continue;   // (old 2v2 invites: dropped)
+        // (an invite older than two minutes went stale while you were away)
+        if (typeof data.at === "number" && Date.now() - data.at > 120000) continue;
+        if (getDnd()) continue;
+        f.get(f.ref(f.db, `users/${from}/name`)).then((s) => {
+          const who = s.val() ?? "A brother";
+          showBanner(`${who} invited you to their lobby`, "JOIN", async () => {
+            try {
+              await joinFriendLobby(String(data.code));
+              window.ArcadeOverlay?.close();
+            } catch (e) {
+              toast(e?.message ?? "Couldn't join that lobby.");
+            }
+          });
+        }).catch(() => {});
       }
-      fb2.get(fb2.ref(fb2.db, `users/${from}/name`)).then((s) => {
-        const who = s.val() ?? from;
-        // Team invites belonged to 2v2, which no longer exists. An old
-        // one still sitting in the database is silently dropped rather
-        // than offered.
-        if (data.kind === "duo") return;
-        showBanner(`${who} invited you to lobby ${data.code}`, "JOIN", async () => {
-          try {
-            await joinLobby(String(data.code));
-          } catch (e) {
-            toast(e?.message ?? "Couldn't join that lobby.");
-          }
-        });
-      });
     });
+    unsubs.push(un);
   }).catch(() => {});
 }
 
@@ -750,136 +742,6 @@ function stopListening() {
   for (const un of unsubs) { try { un(); } catch (e) {} }
   unsubs = [];
 }
-
-/* ---------- the Social screen ---------- */
-
-async function fetchProfile(f, key) {
-  const s = await f.get(f.ref(f.db, `users/${key}`));
-  if (!s.exists()) return null;
-  return { key, ...s.val() };
-}
-
-// Every Brothers Arcade member who has played, except me.
-async function rosterKeys(f) {
-  const [roster, old] = await Promise.all([
-    f.get(f.ref(f.db, ROSTER)).then((s) => s.val() ?? {}),
-    f.get(f.ref(f.db, OLD_INDEX)).then((s) => s.val() ?? {}).catch(() => ({})),
-  ]);
-  const keys = new Set(Object.keys(roster));
-  for (const byName of Object.values(old)) {
-    if (byName && typeof byName === "object") for (const k of Object.keys(byName)) keys.add(k);
-  }
-  keys.delete(account?.key);
-  return [...keys].filter((k) => k.startsWith("arc_"));
-}
-
-// The other members' profiles: online first, then most recently seen.
-async function brothers(f) {
-  const keys = await rosterKeys(f);
-  const profiles = (await Promise.all(keys.map((k) => fetchProfile(f, k).catch(() => null))))
-    .filter((p) => p && p.key !== account?.key);
-  const live = (p) => (p.status && p.status !== "offline" ? 1 : 0);
-  return profiles.sort((a, b) => live(b) - live(a)
-    || (b.lastSeen ?? 0) - (a.lastSeen ?? 0)
-    || String(a.name ?? "").localeCompare(String(b.name ?? "")));
-}
-
-// Name + Arcade emoji for a list row, escaped for markup.
-function nameHtml(p) {
-  const emoji = p?.emoji ? `${esc(p.emoji)} ` : "";
-  return `${emoji}${esc(p?.name ?? p?.key ?? "Player")}`;
-}
-
-// A short "time since" for a past epoch-ms timestamp.
-function relTime(ts) {
-  if (!ts) return null;
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (s < 45) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.floor(h / 24);
-  if (d < 7) return `${d}d ago`;
-  const w = Math.floor(d / 7);
-  if (w < 5) return `${w}w ago`;
-  return "a while ago";
-}
-
-function statusLabel(p) {
-  if (!p || p.status === "offline" || !p.status) {
-    const seen = relTime(p?.lastSeen);
-    return ["offline", seen ? `Last seen ${seen}` : "Offline"];
-  }
-  if (p.status === "round") return ["round", "In a round"];
-  if (p.status === "lobby") return ["lobby", "In a lobby"];
-  return ["online", "Online"];
-}
-
-async function renderFriends() {
-  const host = document.getElementById("friends-list");
-  if (!account) {
-    host.innerHTML = `<li class="hint">Signing in with Brothers Arcade…</li>`;
-    return;
-  }
-  if (!host.innerHTML.trim()) host.innerHTML = `<li class="hint">Loading…</li>`;
-  try {
-    const f = await ensureFirebase();
-    const profiles = await brothers(f);
-    if (!profiles.length) {
-      host.innerHTML = `<li class="hint">No one else has played yet — they'll show up here once they open Tank Brawl from the Arcade.</li>`;
-      return;
-    }
-    host.innerHTML = profiles.map((p) => {
-      const [cls, label] = statusLabel(p);
-      const canAsk = cls === "lobby" && !p.dnd;
-      const why = p.dnd ? " · Do Not Disturb" : "";
-      return `
-        <li class="friend-row" style="${paintVar(p.color)}">
-          ${tankSVG({ color: p.color, pattern: p.pattern, patColors: p.patColors })}
-          <span class="friend-name">${nameHtml(p)}
-            <em class="status status-${cls}">● ${label}${why}</em></span>
-          <button class="btn btn-small" data-ask="${esc(p.key)}" ${canAsk ? "" : "disabled"}>
-            ASK TO JOIN
-          </button>
-        </li>`;
-    }).join("");
-
-    host.querySelectorAll("[data-ask]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          const f2 = await ensureFirebase();
-          await f2.set(f2.ref(f2.db, `users/${btn.dataset.ask}/joinreqs/${account.key}`), Date.now());
-          toast("Asked to join — waiting on them.");
-        } catch (e) { toast("Couldn't send the request."); }
-      });
-    });
-  } catch (e) {
-    host.innerHTML = `<li class="hint">Couldn't load your brothers — check your connection.</li>`;
-  }
-}
-
-/* ---------- shared invite helpers ---------- */
-
-// Online brothers — for the lobby invite picker.
-export async function getInvitableFriends() {
-  if (!account) return [];
-  const f = await ensureFirebase();
-  const profiles = await brothers(f);
-  return profiles.filter((p) => p.status && p.status !== "offline");
-}
-
-// Drop an invite in a friend's inbox. `code` is the lobby code to join
-// on accept.
-export async function sendInvite(friendKey, code, kind = null) {
-  if (!account) throw new Error("Sign in through Brothers Arcade first.");
-  const f = await ensureFirebase();
-  await f.set(f.ref(f.db, `users/${friendKey}/invites/${account.key}`), {
-    code, at: Date.now(), ...(kind ? { kind } : {}),
-  });
-}
-
-/* ---------- host's in-lobby invite panel ---------- */
 
 /* ---------- init ---------- */
 
@@ -903,6 +765,7 @@ export function initSocial() {
         await adoptArcadePlayer(player, session);
         openGate();
         startArcadePresence(presenceToken);
+        overlayLink.hint();
         if (was && was !== account.name) toast(`Signed in as ${account.name} (your Arcade name).`);
       })
       .catch((e) => {
@@ -914,7 +777,9 @@ export function initSocial() {
           // Still signed in from before on this device: carry on.
           openGate();
           goOnline();
+          overlayLink.start(account);
           startArcadePresence();
+          overlayLink.hint();
         } else {
           gateError(why);
         }
@@ -922,26 +787,17 @@ export function initSocial() {
   } else if (account?.session) {
     // Opened directly: keep the saved session alive.
     openGate();
+    overlayLink.hint();
     arcadeCall({ session: account.session })
       .then(({ player, session }) => adoptArcadePlayer(player, session))
       .then(() => startArcadePresence())
       .catch((e) => {
         if (e?.status === 401) { signOut(); goToArcade(); } // expired or revoked
-        else if (account) { goOnline(); startArcadePresence(); } // offline / no server: keep the cache
+        else if (account) { goOnline(); overlayLink.start(account); startArcadePresence(); } // offline / no server: keep the cache
       });
   } else {
     // Nobody signed in (index.html normally redirects before this).
     if (account) signOut();
     goToArcade();
   }
-
-  // Entering the social screen refreshes the friends list — and it
-  // stays LIVE, re-polling every 10 seconds while you're looking.
-  let liveTimer = 0;
-  onEnter("screen-social", () => {
-    document.getElementById("friends-list").innerHTML = "";
-    renderFriends();
-    liveTimer = setInterval(renderFriends, 10000);
-  });
-  onLeave("screen-social", () => clearInterval(liveTimer));
 }

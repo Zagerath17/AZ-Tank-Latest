@@ -15,6 +15,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Chakra+Petch:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
+  <!-- The Brothers Arcade overlay (Shift + Tab): friends, messages,
+       invites. Loaded before the game's own scripts so it sees
+       Shift + Tab first. Shared by every Arcade game — don't edit. -->
+  <script src="js/overlay.js"></script>
 </head>
 <body>
   <!-- Sign-in gate. Covers the game until Brothers Arcade has signed
@@ -34,14 +38,13 @@
         <div class="tank-row" id="menu-tanks" aria-hidden="true"></div>
       </div>
       <nav class="menu-grid">
-        <button class="btn btn-big" data-go="screen-online">Custom</button>
+        <button class="btn btn-big" id="menu-custom" type="button">Custom</button>
         <button class="btn btn-big" data-go="screen-local">Local</button>
         <button class="btn btn-big" data-go="screen-shop">Shop</button>
-        <button class="btn btn-big" data-go="screen-social">Social</button>
         <button class="btn btn-big" data-go="screen-settings">Settings</button>
         <div class="btn btn-big menu-user" id="menu-login" aria-label="Signed in as"></div>
       </nav>
-      <p class="foot">v9.4.0</p>
+      <p class="foot">v9.5.0</p>
     </section>
 
     <!-- ============ OFFLINE ============ -->
@@ -112,15 +115,6 @@
       <!-- Two-colour picker for equipping a pattern -->
 </section>
 
-    <section class="screen" id="screen-social" aria-label="Social">
-      <header class="bar">
-        <button class="btn btn-back" data-go="screen-menu">‹ Back</button>
-        <h2>Social</h2>
-      </header>
-      <p class="hint brothers-note" id="friends-note">Every Brothers Arcade member who plays Tank Brawl shows up here.</p>
-      <ul class="lobby-list" id="friends-list"></ul>
-    </section>
-
     <!-- ============ SETTINGS ============ -->
     <section class="screen" id="screen-settings" aria-label="Settings">
       <header class="bar">
@@ -159,34 +153,6 @@
       </div>
     </section>
 
-    <!-- ============ ONLINE HOME ============ -->
-    <section class="screen" id="screen-online" aria-label="Online">
-      <header class="bar">
-        <button class="btn btn-back" data-go="screen-menu">‹ Back</button>
-        <h2>Custom</h2>
-      </header>
-      <div class="stack" id="online-actions">
-        <button class="btn btn-big" id="btn-create">Create lobby</button>
-        <button class="btn btn-big" data-go="screen-join">Join lobby</button>
-      </div>
-      <div class="panel warn" id="online-warning" hidden>
-        <h3>Firebase isn't connected yet</h3>
-        <p>Online lobbies run on a free Firebase Realtime Database. Paste your project config into <code>js/firebase-config.js</code> — the README walks through it in about 5 minutes.</p>
-      </div>
-    </section>
-
-    <!-- ============ JOIN LOBBY ============ -->
-    <section class="screen" id="screen-join" aria-label="Join lobby">
-      <header class="bar">
-        <button class="btn btn-back" data-go="screen-online">‹ Back</button>
-        <h2>Join lobby</h2>
-      </header>
-      <label class="code-label" for="join-code">Enter the 4-digit lobby code</label>
-      <input id="join-code" class="code-input" inputmode="numeric" autocomplete="one-time-code"
-             pattern="[0-9]*" maxlength="4" placeholder="0000" data-autofocus>
-      <button class="btn btn-big" id="btn-join">Join</button>
-    </section>
-
     <!-- ============ LOBBY ============ -->
     <section class="screen" id="screen-lobby" aria-label="Lobby">
       <header class="bar">
@@ -194,24 +160,10 @@
         <h2>Lobby</h2>
         <button class="btn btn-small" data-go="screen-shop" aria-label="Shop">💀 Shop</button>
         <button class="btn btn-small" data-go="screen-settings" aria-label="Settings">⚙</button>
-        <button class="btn btn-small bar-end" id="lobby-social" type="button" hidden>👥 Invite</button>
+        <button class="btn btn-small bar-end" id="lobby-social" type="button" hidden>👥 Invite brothers</button>
       </header>
       <div class="lobby-grid">
         <div class="lobby-main">
-          <div class="panel code-card">
-            <span class="code-label" id="lobby-code-label">Lobby code — share it with friends</span>
-            <div class="code-line">
-              <span class="code-big" id="lobby-code">····</span>
-              <button class="btn btn-small" id="lobby-copy">Copy</button>
-            </div>
-            <!-- Host only: hides the code for EVERY player in the room.
-                 Starts hidden and is switched on once we know we're the
-                 host, so a guest never sees it flash up. -->
-            <button class="btn btn-small code-hide" id="lobby-hide" type="button" hidden>
-              HIDE CODE
-            </button>
-          </div>
-          <ul class="lobby-list lobby-popover" id="lobby-social-list" hidden></ul>
           <ul class="lobby-list" id="lobby-players"></ul>
           <div class="panel host-settings" id="lobby-settings" hidden>
             <button class="btn settings-head" id="settings-toggle" type="button">

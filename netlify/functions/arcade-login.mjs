@@ -18,8 +18,10 @@
 //                 { player, session } with the expiry pushed forward.
 //
 // player = { id, name, photo, emoji, role } as the Arcade reports it.
-// The session is the player signed with HMAC-SHA256 under the same
-// secret, so nobody can mint one without the key. Regenerating the key
+// The session is the player (minus the photo, which can be a whole
+// data: picture) signed with HMAC-SHA256 under the same secret, so
+// nobody can mint one without the key. A session refresh returns no
+// photo; the game keeps the one it stored at the last Arcade sign-in. Regenerating the key
 // signs everyone out once; they just open the game from the Arcade again.
 // ================================================================
 
@@ -41,6 +43,15 @@ function json(body, status = 200) {
   });
 }
 
+// The Arcade's picture: a full address, an address on the Arcade's own
+// site ("/uploads/x.png"), or a whole data: image. A data: picture is
+// kept WHOLE (up to ~1.5 MB) — cutting it short breaks it.
+function cleanPhoto(v) {
+  if (typeof v !== "string" || !(v = v.trim())) return null;
+  if (/^data:image\//i.test(v)) return v.length <= 1_500_000 ? v : null;
+  return v.length <= 2048 ? v : null;
+}
+
 // Keep only the fields the game uses, as plain strings.
 function cleanPlayer(p) {
   if (!p || p.id == null || p.id === "") return null;
@@ -48,7 +59,7 @@ function cleanPlayer(p) {
   return {
     id: String(p.id).slice(0, 128),
     name: str(p.name, 64) ?? "Player",
-    photo: str(p.photo, 2048),
+    photo: cleanPhoto(p.photo),
     emoji: str(p.emoji, 16),
     role: str(p.role, 32),
   };
@@ -57,7 +68,8 @@ function cleanPlayer(p) {
 const b64 = (buf) => Buffer.from(buf).toString("base64url");
 
 function sign(player, key) {
-  const payload = b64(JSON.stringify({ ...player, exp: Date.now() + SESSION_DAYS * 864e5 }));
+  const { photo, ...who } = player; // (the picture stays out of the token)
+  const payload = b64(JSON.stringify({ ...who, exp: Date.now() + SESSION_DAYS * 864e5 }));
   const mac = b64(createHmac("sha256", key).update(payload).digest());
   return `${payload}.${mac}`;
 }
@@ -73,8 +85,10 @@ function verifySession(token, key) {
   let data;
   try { data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")); } catch { return null; }
   if (!data || typeof data.exp !== "number" || data.exp < Date.now()) return null;
-  const { exp, ...player } = data;
-  return cleanPlayer(player);
+  const { exp, photo, ...player } = data;
+  const p = cleanPlayer(player);
+  if (p) delete p.photo;          // (unknown here: the game keeps its own)
+  return p;
 }
 
 export default async (req) => {

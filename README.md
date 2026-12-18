@@ -13,9 +13,9 @@ up to eight tanks. Accounts are Brothers Arcade accounts.
 | Piece | Job |
 |---|---|
 | **GitHub** | Source of truth for the code |
-| **Netlify** | Hosts the site (static files, no build step) **and** the `/arcade-login` function |
-| **Brothers Arcade** | Player accounts and sign-in, "Playing" presence |
-| **Firebase Realtime Database** | Online lobbies, player profiles (progress), friends |
+| **Netlify** | Hosts the site (static files, no build step) **and** the `/arcade-login` and `/arcade-presence` functions |
+| **Brothers Arcade** | Player accounts and sign-in, "Playing" presence, the overlay (`js/overlay.js`) |
+| **Firebase Realtime Database** | Online lobbies, player profiles (progress), overlay messages |
 | **localStorage** | Saves each player's keybinds and settings on their device |
 
 Everything, local battles included, needs a Brothers Arcade sign-in:
@@ -47,15 +47,17 @@ Then open http://localhost:8080 — note that without the
      "rules": {
        "lobbies": { ".read": true, ".write": true },
        "users":   { ".read": true, ".write": true },
-       "names":   { ".read": true, ".write": true }
+       "names":   { ".read": true, ".write": true },
+       "dms":     { "$pair": { ".read": true, ".write": true } },
+       "dmlog":   { "$pair": { ".read": true, ".write": true } }
      }
    }
    ```
 
    > These rules are open enough for development (anyone can read and
-   > write under those paths). Tighten them before a serious launch —
-   > validate writes per player and lock `users` down to per-account
-   > access.
+   > write under those paths) — that includes the overlay's messages
+   > (`dms`, `dmlog`). Tighten them before a serious launch — validate
+   > writes per player and lock `users` down to per-account access.
 
    Players sign in through Brothers Arcade, not Firebase, so these
    rules must NOT require a Firebase sign-in (`auth != null`). If your
@@ -87,14 +89,41 @@ open the game directly.
   progress follows them to every device.
 - Their name is always their Arcade name — it's re-read every time they
   play from the Arcade. The menu shows it as a plain label.
-- Friends are automatic: Brothers Arcade is a private group, so every
-  member who has played Tank Brawl is on everyone's Social list (the
-  roster lives at `names/~members`). No search, no friend requests.
-  Lobby invites and "ask to join" still work.
-- "Playing Tank Brawl" shows in the Arcade while the game is open.
+- "Playing Tank Brawl" shows in the Arcade while the game is open: the
+  page checks in with the Arcade every minute (visible or not), and
+  closing it sends a goodbye beacon to **`/arcade-presence`**
+  (`netlify/functions/arcade-presence.mjs`), which tells the Arcade at
+  once (`DELETE /api/presence`). Until the Arcade handles `DELETE`,
+  "Playing" just ends on its own timeout.
 - Not signed in → the game doesn't start; it goes to the Arcade. A
   pass that fails shows the reason and a button back to the Arcade
   (never an automatic bounce, so it can't loop).
+
+## The overlay (Shift + Tab)
+
+Friends, messages and invites live in the Brothers Arcade overlay —
+the same one every Arcade game has. `js/overlay.js` is the shared file
+(copied as-is from the Arcade's handoff — don't edit it);
+`js/overlay-link.js` connects it to this game, playing the part of the
+game server the overlay expects, on top of Firebase.
+
+- **Shift + Tab** opens it anywhere (phones: the 👥 tab on the left).
+  "‘Shift + Tab’ for Overlay" shows for 7 seconds when the game starts.
+- **Friends** are every Brothers Arcade member who has played (the
+  roster at `names/~members`) — no search, no requests. Each shows what
+  they're doing: "In menu", "In a Custom lobby", "Playing Custom +2",
+  "Playing Local"; not in this game, what the Arcade says (another game
+  in blue, "Online" in green — asked through `/arcade-presence` while
+  the overlay is open; until the Arcade has `GET /api/presence` nobody
+  shows as elsewhere); else "Last online …".
+- **Messages** are kept in the database (`dmlog/{a~b}`, with the newest
+  one, read receipts and "is typing" in `dms/{a~b}`), so they follow
+  you to every device.
+- **Lobbies**: the host invites (the friend gets a JOIN pop-up),
+  anyone can "Join their lobby", and the host can kick between rounds
+  (a kicked player can't come back to that lobby). No spectating.
+- **"Is Online"** cards pop up when a brother opens the game (not when
+  they only reload).
 
 **Setup:** in the Arcade, turn on sign-in for the game and generate a
 key. In Netlify → Site configuration → Environment variables, add
@@ -147,8 +176,9 @@ controls fire straight ahead. The game plays in landscape.
 
 ## Game modes
 
-- **Custom** — create a lobby, share the 4-digit code, up to **8**
-  tanks. The host picks map sizes, which abilities are in rotation, how
+- **Custom** — drops you straight into your own lobby, up to **8**
+  tanks. No codes: invite brothers from the overlay (Shift + Tab), or
+  they pick "Join their lobby" on you. The host picks map sizes, which abilities are in rotation, how
   many can be on the field, and whether the closing zone is on. Every
   kill of another **player** pays 1 tag and 10 XP straight away (bot
   kills pay nothing).
@@ -198,7 +228,9 @@ js/main.js            screen router, toast, shared helpers
 js/settings.js        keybinds + audio settings (localStorage)
 js/local.js           offline join flow + bot seats
 js/online.js          Firebase lobby flow, bots, round/shot/death sync
-js/social.js          Arcade accounts, sign-in gate, the member roster, invites, the tag economy
+js/social.js          Arcade accounts, sign-in gate, presence, invites, the tag economy
+js/overlay.js         the Brothers Arcade overlay (shared by every Arcade game — don't edit)
+js/overlay-link.js    the overlay wired to this game: friends, messages, lobby actions
 js/chat.js            lobby text chat
 js/versus.js          "match starting" card + ready sync
 js/shop.js            the shop UI (colours + patterns)
@@ -210,7 +242,8 @@ js/maze.js            seeded RNG, maze generation, wall + ray geometry
 js/weapons.js         pickups: laser, machine gun, homing rocket, cannon
 js/game.js            arena: movement, shooting, rounds, collision
 js/ai.js              bot drivers (easy / medium / hard / impossible)
-netlify/functions/arcade-login.mjs   Brothers Arcade sign-in (holds the secret key)
+netlify/functions/arcade-login.mjs     Brothers Arcade sign-in (holds the secret key)
+netlify/functions/arcade-presence.mjs  "Playing" ends at once on close; who's playing what elsewhere
 js/audio.js           music + sound effects
 js/firebase-config.js paste your Firebase config here
 netlify.toml          Netlify config (no build step)

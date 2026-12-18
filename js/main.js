@@ -5,7 +5,7 @@
 import { initSettings } from "./settings.js";
 import { initShop } from "./shop.js";
 import { initLocal } from "./local.js";
-import { initOnline } from "./online.js";
+import { initOnline, lobbyInfo } from "./online.js";
 import { initGame } from "./game.js";
 import { sfx, startMusic } from "./audio.js";
 import { initSocial, setStatus, getAccount } from "./social.js";
@@ -59,12 +59,14 @@ export function showScreen(id) {
     else if (id !== "screen-game") startMusic("title");
   }
 
-  // Presence roughly follows the screen (online.js reports lobby and
-  // online rounds with more detail; local rounds count too). A quick
-  // Settings hop mid-match doesn't change anything.
-  if (!inMatch) {
-    if (id === "screen-game") setStatus("round");
-    else if (id !== "screen-lobby" && getAccount()) setStatus("online");
+  // Presence roughly follows the screen (online.js reports lobbies and
+  // Custom matches with more detail). A quick Settings hop mid-match
+  // doesn't change anything, and neither does the Shop from a lobby.
+  if (!inMatch && getAccount() && !(id === "screen-settings" && prevScreen === "screen-game")) {
+    const lob = lobbyInfo();
+    if (id === "screen-game") { if (!lob) setStatus("local", null, "Playing Local"); }
+    else if (lob) { if (id !== "screen-lobby" && lob.waiting) setStatus("lobby", lob.code); }
+    else setStatus("online");
   }
 }
 
