@@ -88,9 +88,19 @@ async function members(key) {
       headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
       signal: AbortSignal.timeout?.(8000),
     });
-    if (r.ok) cache = { at: Date.now(), members: cleanMembers(await r.json()) };
-    else if (r.status < 500) cache = { at: Date.now(), members: [] }; // (not there yet: nobody elsewhere)
-  } catch { /* the Arcade is unreachable: keep what we had */ }
+    if (r.ok) {
+      const body = await r.json().catch(() => null);
+      cache = { at: Date.now(), members: cleanMembers(body) };
+      const on = cache.members.filter((m) => m.online);
+      // (visible in Netlify → Logs → Functions → arcade-presence; no secrets)
+      console.log(`Arcade members: HTTP ${r.status}, ${cache.members.length} members, ${on.length} online`
+        + (on.length ? ` (${on.map((m) => `${m.id}${m.game ? `: ${m.game}` : ""}`).join(", ").slice(0, 300)})` : "")
+        + (cache.members.length ? "" : ` — answer looked like: ${JSON.stringify(body).slice(0, 200)}`));
+    } else {
+      console.log(`Arcade members: HTTP ${r.status} — ${r.status === 404 ? "the Arcade doesn't have GET /api/presence yet" : r.status === 401 ? "the Arcade didn't accept the key" : "error"}`);
+      if (r.status < 500) cache = { at: Date.now(), members: [] }; // (not there yet: nobody elsewhere)
+    }
+  } catch (e) { console.log(`Arcade members: unreachable (${e?.message ?? e})`); /* keep what we had */ }
   return cache.members;
 }
 
