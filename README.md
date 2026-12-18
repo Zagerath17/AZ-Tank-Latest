@@ -13,9 +13,9 @@ up to eight tanks. Accounts are Brothers Arcade accounts.
 | Piece | Job |
 |---|---|
 | **GitHub** | Source of truth for the code |
-| **Netlify** | Hosts the site (static files, no build step) **and** the `/arcade-login` and `/arcade-presence` functions |
-| **Brothers Arcade** | Player accounts and sign-in, "Playing" presence, the overlay (`js/overlay.js`) |
-| **Firebase Realtime Database** | Online lobbies, player profiles (progress), overlay messages |
+| **Netlify** | Hosts the site (static files, no build step) **and** two functions: `/arcade-login` (sign-in) and `arcade-social` (`/arcade-presence`, `/arcade-messages`, `/arcade-events`) |
+| **Brothers Arcade** | Player accounts and sign-in, "Playing" presence, the member list, the overlay's messages (shared by every Arcade game), the overlay itself (`js/overlay.js`) |
+| **Firebase Realtime Database** | Online lobbies, player profiles (progress), the live relay of new messages to the pages |
 | **localStorage** | Saves each player's keybinds and settings on their device |
 
 Everything, local battles included, needs a Brothers Arcade sign-in:
@@ -56,7 +56,7 @@ Then open http://localhost:8080 — note that without the
 
    > These rules are open enough for development (anyone can read and
    > write under those paths) — that includes the overlay's messages
-   > (`dms`, `dmlog`). Tighten them before a serious launch — validate
+   > relay (`dms`, `dmlog`). Tighten them before a serious launch — validate
    > writes per player and lock `users` down to per-account access.
 
    Players sign in through Brothers Arcade, not Firebase, so these
@@ -92,9 +92,8 @@ open the game directly.
 - "Playing Tank Brawl" shows in the Arcade while the game is open: the
   page checks in with the Arcade every minute (visible or not), and
   closing it sends a goodbye beacon to **`/arcade-presence`**
-  (`netlify/functions/arcade-presence.mjs`), which tells the Arcade at
-  once (`DELETE /api/presence`). Until the Arcade handles `DELETE`,
-  "Playing" just ends on its own timeout.
+  (`netlify/functions/arcade-social.mjs`), which tells the Arcade at
+  once (`DELETE /api/presence`).
 - Not signed in → the game doesn't start; it goes to the Arcade. A
   pass that fails shows the reason and a button back to the Arcade
   (never an automatic bounce, so it can't loop).
@@ -105,20 +104,31 @@ Friends, messages and invites live in the Brothers Arcade overlay —
 the same one every Arcade game has. `js/overlay.js` is the shared file
 (copied as-is from the Arcade's handoff — don't edit it);
 `js/overlay-link.js` connects it to this game, playing the part of the
-game server the overlay expects, on top of Firebase.
+game server the overlay expects, with `netlify/functions/arcade-social.mjs`
+(the part that talks to the Arcade with the key) and Firebase (the live
+line to the pages).
 
 - **Shift + Tab** opens it anywhere (phones: the 👥 tab on the left).
   "‘Shift + Tab’ for Overlay" shows for 7 seconds when the game starts.
-- **Friends** are every Brothers Arcade member who has played (the
-  roster at `names/~members`) — no search, no requests. Each shows what
-  they're doing: "In menu", "In a Custom lobby", "Playing Custom +2",
-  "Playing Local"; not in this game, what the Arcade says (another game
-  in blue, "Online" in green — asked through `/arcade-presence` while
-  the overlay is open; until the Arcade has `GET /api/presence` nobody
-  shows as elsewhere); else "Last online …".
-- **Messages** are kept in the database (`dmlog/{a~b}`, with the newest
-  one, read receipts and "is typing" in `dms/{a~b}`), so they follow
-  you to every device.
+- **Friends** are **every Brothers Arcade member** — those who have
+  played (the roster at `names/~members`) and those who haven't (from
+  the Arcade's member list: they can be messaged, not invited). No
+  search, no requests. Each shows what they're doing: "In menu",
+  "In a Custom lobby", "Playing Custom +2", "Playing Local"; not in this
+  game, what the Arcade says ("Playing Frogger 2 Online" in blue,
+  "Online" in green — the member list is asked for at start and every
+  20 s while the overlay is open); else "Last online …".
+- **Messages are the Arcade's**: one conversation per pair, the same in
+  the Arcade's Chat tab and in every Arcade game ("from Frogger 2
+  Online" under one written there), with "Seen" and "is typing…".
+  `/arcade-messages` sends, loads and marks them read — always as the
+  signed-in player. New ones reach the pages through Firebase
+  (`dms/ax~{a}~{b}` and `dmlog/ax~{a}~{b}`, written by the function):
+  its own sends at once, and messages from other games through the
+  Arcade's **Events URL**, `https://<site>/arcade-events` (signed with
+  the key; anything it misses is caught up while someone has the
+  overlay open). Tank Brawl's own messages from v9.5 are handed to the
+  Arcade once.
 - **Lobbies**: the host invites (the friend gets a JOIN pop-up),
   anyone can "Join their lobby", and the host can kick between rounds
   (a kicked player can't come back to that lobby). No spectating.
@@ -126,7 +136,8 @@ game server the overlay expects, on top of Firebase.
   they only reload).
 
 **Setup:** in the Arcade, turn on sign-in for the game and generate a
-key. In Netlify → Site configuration → Environment variables, add
+key, and (game → Edit → Arcade login) set the **Events URL** to
+`https://tank-brawls.netlify.app/arcade-events`. In Netlify → Site configuration → Environment variables, add
 `ARCADE_LOGIN_KEY` with that key, then redeploy. Never put the key in
 the code or commit it. Regenerating it signs everyone out once; they
 just open the game from the Arcade again.
@@ -243,7 +254,7 @@ js/weapons.js         pickups: laser, machine gun, homing rocket, cannon
 js/game.js            arena: movement, shooting, rounds, collision
 js/ai.js              bot drivers (easy / medium / hard / impossible)
 netlify/functions/arcade-login.mjs     Brothers Arcade sign-in (holds the secret key)
-netlify/functions/arcade-presence.mjs  "Playing" ends at once on close; who's playing what elsewhere
+netlify/functions/arcade-social.mjs    the Arcade's member list, messages and events; "Playing" ends at once on close
 js/audio.js           music + sound effects
 js/firebase-config.js paste your Firebase config here
 netlify.toml          Netlify config (no build step)

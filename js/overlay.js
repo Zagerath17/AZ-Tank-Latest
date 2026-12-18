@@ -378,7 +378,7 @@
     const lobbies = A.lobbies !== false;              // (a game without lobbies: actions.lobbies = false)
     if (lobbies && here && !inMine && (!lob || host)) items.push(item('Invite to your lobby', () => invite(f)));
     if (lobbies && host && inMine) items.push(item('Kick from your lobby', () => kick(f)));
-    if (A.profile) items.push(item('View profile', () => act(() => A.profile(f))));
+    if (A.profile && !f.member) items.push(item('View profile', () => act(() => A.profile(f))));   // (f.member: in the Arcade, no account in this game)
     const notes = [];
     if (lobbies && here && !inMine && lob && !host) notes.push(el('div', { class: 'ao-note', text: 'Only your lobby’s host can invite.' }));
     if (st === 'single' && !f.watchable && A.spectate) notes.push(el('div', { class: 'ao-note', text: 'Their game can’t be watched right now.' }));
@@ -477,7 +477,13 @@
       send.addEventListener('click', go);
       input.addEventListener('input', () => { conv(S.chat).draft = input.value; input.style.height = '38px'; input.style.height = `${Math.min(120, input.scrollHeight + 2)}px`; send.disabled = !input.value.trim();
         // ("You are typing", to them: at most every 3 s while there is text)
-        if (input.value.trim() && Date.now() - S.typedAt > 3000) { S.typedAt = Date.now(); call('dm.typing', { userId: S.chat }).catch(() => {}); }
+        if (input.value.trim() && Date.now() - S.typedAt > 3000) { S.typedAt = Date.now(); S.typingTo = S.chat; call('dm.typing', { userId: S.chat }).catch(() => {}); }
+        // ("stopped typing": the box emptied, or 5 s without a key)
+        clearTimeout(S.typingIdle);
+        if (S.typingTo != null) {
+          const stop = () => { if (S.typingTo == null) return; call('dm.typing', { userId: S.typingTo, stop: true }).catch(() => {}); S.typingTo = null; S.typedAt = 0; };
+          if (!input.value.trim()) stop(); else S.typingIdle = setTimeout(stop, 5000);
+        }
       });
       root.appendChild(chatPanel);
       windowize(chatPanel, 'chat', () => [chatBits.tabs, chatBits.head]);
@@ -498,7 +504,8 @@
     for (const m of c.msgs) {
       const d = dayOf(m.at);
       if (d !== day) { day = d; out.push(el('div', { class: 'ao-day', text: d })); }
-      out.push(el('div', { class: `ao-msg${m.from === S.me?.id ? ' ao-mine' : ''}` }, m.text, el('span', { class: 'ao-time', text: hhmm(m.at) })));
+      // (m.via: sent from another Arcade game - "11:09 PM · from Fate")
+      out.push(el('div', { class: `ao-msg${m.from === S.me?.id ? ' ao-mine' : ''}` }, m.text, el('span', { class: 'ao-time', text: m.via ? `${hhmm(m.at)} · from ${m.via}` : hhmm(m.at) })));
       if (m === seenMsg) out.push(el('div', { class: 'ao-seen', text: `Seen ${hhmm(c.seen.at)}` }));
     }
     renderTyping();
@@ -540,6 +547,7 @@
       const r = await call('dm.send', { userId: id, text });
       addMsg(r.msg);
       b.input.value = ''; conv(id).draft = ''; b.input.style.height = '38px';
+      S.typingTo = null; S.typedAt = 0; clearTimeout(S.typingIdle);   // (the message itself ends their "typing")
       renderChat(true);
     } catch (e) { chatErr(e.message); b.send.disabled = false; }
   }

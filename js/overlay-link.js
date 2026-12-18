@@ -4,27 +4,32 @@
 //
 // The overlay is shared by every Arcade game and expects a game server
 // it talks to with requests (rpc) and pushed messages. Tank Brawl has
-// no game server — it has Firebase — so this file plays that part in
-// the page: it answers the overlay's requests from the database and
-// turns database changes into the overlay's pushes.
+// no always-on server — it has Firebase and two Netlify functions — so
+// this file plays that part in the page:
 //
-//   Friends   every Brothers Arcade member who has played (the roster,
-//             names/~members), minus you. Each one's profile is watched
-//             live: what they're doing, their name and Arcade picture.
+//   Friends   EVERY Brothers Arcade member, minus you: those who have
+//             played Tank Brawl (the roster, names/~members — their
+//             profile is watched live) and those who haven't (from the
+//             Arcade's member list; member: true, only "Message").
 //   Status    in this game: "In menu", "In a Custom lobby",
 //             "Playing Custom +2", "Playing Local"; not in this game,
 //             what the Arcade says (another game in blue, "Online" in
-//             green — polled through /arcade-presence while the overlay
-//             is open); else "Last online …".
+//             green); else "Last online …". The member list comes
+//             through /arcade-presence (netlify/functions/arcade-social
+//             .mjs) at start and every 20 s while the overlay is open.
 //   Is Online the card when a friend opens the game, once — not when
 //             they only reload (they must have been gone 12 s or more).
-//   Messages  kept in the database, so they're on every device:
-//               dmlog/{a~b}/{id}: { from, to, text, at }   the messages
-//               dms/{a~b}: { last,                         newest one
-//                            read:   { key: {id, at} },    read receipts
-//                            typing: { key: time } }       "is typing…"
-//             ({a~b} = the two account keys, sorted.) Ids are numbers
-//             that grow with time, so they sort as the overlay expects.
+//   Messages  the ARCADE's: one conversation per pair, the same in its
+//             Chat tab and in every Arcade game ("from Fate" under one
+//             written elsewhere). Requests go through /arcade-messages,
+//             which acts only for the signed-in player. New messages,
+//             read receipts and "is typing" reach the page through the
+//             database, where the function relays them (its own sends,
+//             and the Arcade's events from other games):
+//               dms/ax~{a}~{b}: { last, read: {key: {id, at}}, typing: {key: time} }
+//               dmlog/ax~{a}~{b}/{id, 15 digits}: { id, from, to, text, at, via? }
+//             Unread dots come from the Arcade. Tank Brawl's own messages
+//             from before (v9.5) are handed to the Arcade once.
 //   Lobbies   Invite (host only) drops an invite in their inbox — the
 //             JOIN banner in social.js; Kick removes them (between
 //             rounds) and keeps them out; "Join their lobby" walks you
@@ -59,7 +64,8 @@ let f = null;             // the Firebase bundle
 let unsubs = [];
 let gen = 0;              // bumped on every start/stop: stale callbacks bail
 const friends = new Map(); // key → see watchFriend
-let elsewhere = new Map(); // key → { game } (another Arcade game) | {} (just online)
+let rosterKeys = new Set();
+let memberKeys = new Set();
 let selfShown = { status: "online", activity: "In menu" };
 let lobbyNow = null;
 let lobbySig = "null";
@@ -68,13 +74,13 @@ let wasOpen = false;
 let timer = 0;
 let hinted = false;
 let friendsPushTimer = 0;
-const sendTimes = [];      // (messages: at most 6 in 10 s)
+const sendTimes = [];      // (messages: at most 6 in 10 s, as the Arcade allows)
 
 const O = () => window.ArcadeOverlay ?? null;
 function push(m) { try { O()?.push(m); } catch (e) { /* cosmetic */ } }
 
-const pairOf = (a, b) => (a < b ? `${a}~${b}` : `${b}~${a}`);
-const nameOf = (p) => String(p?.name ?? "Player");
+const pairOf = (a, b) => (a < b ? `ax~${a}~${b}` : `ax~${b}~${a}`);
+const pad = (id) => String(id).padStart(15, "0");
 
 // The Arcade's picture as something an <img> can load: a whole data:
 // image, a full address, or an address on the Arcade's own site.
@@ -87,31 +93,40 @@ function photoUrl(p) {
   } catch (e) { return undefined; }
 }
 
-function shownOf(key, prof) {
+// What the Arcade says someone is doing outside this game.
+function arcadeShown(m) {
+  if (!m?.online) return { status: "offline" };
+  return m.game && !OWN_GAME.test(m.game) ? { status: "elsewhere", game: m.game } : { status: "arcade" };
+}
+
+function shownOf(fr, prof = fr?.prof) {
   const h = HERE[prof?.status];
   if (h) return { status: h[0], activity: prof.activity || h[1] };
-  const e = elsewhere.get(key);
-  if (!e) return { status: "offline" };
-  return e.game ? { status: "elsewhere", game: e.game } : { status: "arcade" };
+  return arcadeShown(fr?.member);
 }
+
+const nameOf = (fr) => String(fr?.member?.name ?? fr?.prof?.name ?? "Player");
+const memberIdOf = (fr) => (fr?.memberId ?? fr?.prof?.arcadeId ?? fr?.member?.id ?? null);
+const listed = (fr) => !!(fr?.prof || fr?.member);
 
 function friendObj(key) {
   const fr = friends.get(key);
-  const p = fr?.prof ?? {};
-  const sh = shownOf(key, p);
+  const p = fr?.prof;
+  const sh = shownOf(fr);
   return {
     id: key,
-    username: nameOf(p),
-    photo: photoUrl(p.photo),
-    emoji: p.emoji || undefined,
+    username: nameOf(fr),
+    ...(p ? {} : { member: true }),     // (in the Arcade, never opened Tank Brawl)
+    photo: photoUrl(fr?.member?.photo ?? p?.photo),
+    emoji: fr?.member?.emoji || p?.emoji || undefined,
     ...sh,
-    lastOnline: sh.status === "offline" ? (p.lastSeen ?? null) : undefined,
+    lastOnline: sh.status === "offline" ? (p?.lastSeen ?? null) : undefined,
     unread: fr?.unread ? 1 : undefined,
   };
 }
 
 function list() {
-  return [...friends.entries()].filter(([, fr]) => fr.prof).map(([k]) => friendObj(k));
+  return [...friends.entries()].filter(([, fr]) => listed(fr)).map(([k]) => friendObj(k));
 }
 
 function meObj() {
@@ -131,79 +146,68 @@ function pushFriendsSoon() {
   friendsPushTimer = setTimeout(() => push({ t: "push.friends", friends: list() }), 80);
 }
 
-/* ---------- requests from the overlay ---------- */
+/* ---------- the game's server functions ---------- */
 
-function cleanText(t) {
-  return typeof t === "string"
-    ? t.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, 1000)
-    : "";
+async function post(route, body) {
+  const a = getAccount();
+  if (!a?.session) throw new Error("Open Tank Brawl from the Brothers Arcade again");
+  let r;
+  try {
+    r = await fetch(route, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: a.session, ...body }),
+    });
+  } catch (e) { throw new Error("The Brothers Arcade could not be reached — try again"); }
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* no body */ }
+  if (!r.ok) throw new Error(data?.error || "The Brothers Arcade could not be reached — try again");
+  return data ?? {};
 }
+const messages = (op, args = {}) => post("/arcade-messages", { op, ...args });
+
+/* ---------- requests from the overlay ---------- */
 
 function brother(id) {
   const fr = friends.get(String(id));
-  if (!fr?.prof) throw new Error("You can only message your brothers");
+  if (!listed(fr)) throw new Error("They are not in the Brothers Arcade");
   return fr;
+}
+function memberOf(id) {
+  const m = memberIdOf(brother(id));
+  if (!m) throw new Error("They are not in the Brothers Arcade");
+  return m;
 }
 
 async function rpc(t, args = {}) {
   if (!me || !f) throw new Error("Not connected");
-  const mine = me;
   switch (t) {
     case "dm.send": {
-      const to = String(args.userId);
-      const fr = brother(to);
-      const text = cleanText(args.text);
+      const fr = brother(args.userId);
+      const to = memberOf(args.userId);
+      const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) throw new Error("Say something first");
       const now = Date.now();
       while (sendTimes.length && now - sendTimes[0] > 10000) sendTimes.shift();
       if (sendTimes.length >= 6) throw new Error("Slow down a little");
       sendTimes.push(now);
-      const at = serverNow();
-      const id = Math.max(Math.floor(at) * 1000 + Math.floor(Math.random() * 1000), (fr.lastId ?? 0) + 1);
-      const msg = { id, from: mine, to, text, at };
-      const pair = pairOf(mine, to);
-      fr.lastId = Math.max(fr.lastId ?? 0, id);   // (this page has it already)
-      await f.update(f.ref(f.db), {
-        [`dmlog/${pair}/${id}`]: { from: mine, to, text, at },
-        [`dms/${pair}/last`]: msg,
-        [`dms/${pair}/typing/${mine}`]: null,
-      });
-      return { msg };
+      const r = await messages("send", { to, text });
+      if (r.msg?.id != null) fr.lastId = Math.max(fr.lastId ?? 0, r.msg.id);   // (this page has it already)
+      return { msg: r.msg };
     }
     case "dm.history": {
-      const other = String(args.userId);
-      const fr = brother(other);
-      const ref = f.ref(f.db, `dmlog/${pairOf(mine, other)}`);
-      const q = Number.isFinite(args.before)
-        ? f.query(ref, f.orderByKey(), f.endBefore(String(args.before)), f.limitToLast(61))
-        : f.query(ref, f.orderByKey(), f.limitToLast(61));
-      const rows = Object.entries((await f.get(q)).val() ?? {})
-        .map(([k, m]) => ({ id: Number(k), from: m?.from, to: m?.to, text: String(m?.text ?? ""), at: m?.at ?? 0 }))
-        .filter((m) => Number.isFinite(m.id))
-        .sort((a, b) => a.id - b.id);
-      const more = rows.length > 60;
-      const seen = fr.meta?.read?.[other];
-      return {
-        messages: more ? rows.slice(rows.length - 60) : rows,
-        more,
-        seen: seen && Number.isFinite(seen.id) ? { id: seen.id, at: seen.at } : null,
-      };
+      const w = memberOf(args.userId);
+      const r = await messages("history", { with: w, ...(Number.isInteger(args.before) ? { before: args.before } : {}) });
+      return { messages: r.messages ?? [], more: !!r.more, seen: r.seen ?? null };
     }
     case "dm.read": {
-      const other = String(args.userId);
-      const fr = brother(other);
+      const fr = brother(args.userId);
       fr.unread = false;
-      const last = fr.meta?.last;
-      if (!last?.id || last.id <= (fr.readMine ?? 0)) return {};
-      fr.readMine = last.id;
-      await f.set(f.ref(f.db, `dms/${pairOf(mine, other)}/read/${mine}`), { id: last.id, at: serverNow() });
+      await messages("read", { with: memberOf(args.userId) });
       return {};
     }
     case "dm.typing": {
-      const other = String(args.userId);
-      brother(other);
-      const r = f.ref(f.db, `dms/${pairOf(mine, other)}/typing/${mine}`);
-      if (args.stop) await f.remove(r); else await f.set(r, f.serverTimestamp());
+      messages("typing", { to: memberOf(args.userId), stop: !!args.stop }).catch(() => {});
       return {};
     }
     case "lobby.create": {
@@ -220,9 +224,9 @@ async function rpc(t, args = {}) {
       if (!info.isHost) throw new Error("Only your lobby’s host can invite.");
       if (info.players >= MAX_PLAYERS) throw new Error(`Your lobby is full — ${MAX_PLAYERS} tanks max.`);
       const fr = brother(args.userId);
-      if (!inGame(fr.prof)) throw new Error(`${nameOf(fr.prof)} isn't in Tank Brawl right now.`);
-      if (fr.prof.dnd) throw new Error(`${nameOf(fr.prof)} has Do Not Disturb on.`);
-      await f.set(f.ref(f.db, `users/${String(args.userId)}/invites/${mine}`), { code: info.code, at: serverNow() });
+      if (!inGame(fr.prof)) throw new Error(`${nameOf(fr)} isn't in Tank Brawl right now.`);
+      if (fr.prof.dnd) throw new Error(`${nameOf(fr)} has Do Not Disturb on.`);
+      await f.set(f.ref(f.db, `users/${String(args.userId)}/invites/${me}`), { code: info.code, at: serverNow() });
       return {};
     }
     case "lobby.kick": {
@@ -245,10 +249,12 @@ function fallbackLobby() {
 
 /* ---------- watching the brothers ---------- */
 
+// Each brother: their Tank Brawl profile (if they've played), and the
+// relay of the conversation with them (new messages, receipts, typing).
 function watchFriend(key, myGen) {
-  if (friends.has(key)) return;
+  if (friends.has(key)) return friends.get(key);
   const fr = {
-    prof: null, wasIn: false, offSince: 0,
+    prof: null, member: null, memberId: null, wasIn: false, offSince: 0,
     meta: null, metaReady: false, lastId: 0, readMine: 0, readTheirs: 0, typingAt: 0, unread: false,
     unsubs: [],
   };
@@ -258,8 +264,9 @@ function watchFriend(key, myGen) {
     if (myGen !== gen || friends.get(key) !== fr) return;
     const p = snap.val();
     const before = fr.prof;
-    fr.prof = p && typeof p === "object" ? p : null;
-    if (!fr.prof) { pushFriendsSoon(); return; }
+    fr.prof = p && typeof p === "object" && p.name ? p : null;
+    if (!fr.prof) { if (before) pushFriendsSoon(); return; }
+    if (fr.prof.arcadeId) fr.memberId = String(fr.prof.arcadeId);
     const isIn = inGame(fr.prof);
     if (!before) {
       // First sight: nothing "came online" — note how long they've been gone.
@@ -272,16 +279,13 @@ function watchFriend(key, myGen) {
     if (!fr.wasIn && isIn && Date.now() - fr.offSince >= CAME_AFTER_MS) came = true;
     if (fr.wasIn && !isIn) fr.offSince = Date.now();
     fr.wasIn = isIn;
-    // A new name or picture: the whole list again (the card uses them too).
-    if (nameOf(before) !== nameOf(fr.prof) || before.photo !== fr.prof.photo || before.emoji !== fr.prof.emoji) {
-      pushFriendsSoon();
-    }
-    const sh = shownOf(key, fr.prof);
-    const prevSh = shownOf(key, before);
+    if (before.name !== fr.prof.name || before.photo !== fr.prof.photo || before.emoji !== fr.prof.emoji) pushFriendsSoon();
+    const sh = shownOf(fr);
+    const prevSh = shownOf(fr, before);
     if (!came && sh.status === prevSh.status && sh.activity === prevSh.activity && sh.game === prevSh.game
       && before.lastSeen === fr.prof.lastSeen) return;
     push({
-      t: "push.presence", userId: key, username: nameOf(fr.prof), ...sh,
+      t: "push.presence", userId: key, username: nameOf(fr), ...sh,
       lastOnline: sh.status === "offline" ? (fr.prof.lastSeen ?? null) : undefined,
       came,
     });
@@ -301,17 +305,15 @@ function watchFriend(key, myGen) {
       fr.readMine = read[me]?.id ?? 0;
       fr.readTheirs = read[key]?.id ?? 0;
       fr.typingAt = typing[key] ?? 0;
-      fr.unread = !!(last && last.from === key && last.id > fr.readMine);
-      if (fr.unread) pushFriendsSoon();
       return;
     }
-    // New messages (fetched, so none is missed if several came at once).
+    // New messages (fetched from the relay, so none is missed if several came at once).
     if (last && last.id > fr.lastId) {
       const after = fr.lastId;
       fr.lastId = last.id;
       fetchNew(key, after, myGen);
     }
-    // Read receipts: theirs ("Seen"), and mine from another of my pages.
+    // Read receipts: theirs ("Seen"), and mine from another page or game.
     const rt = read[key];
     if (rt && rt.id > fr.readTheirs) {
       fr.readTheirs = rt.id;
@@ -333,21 +335,22 @@ function watchFriend(key, myGen) {
       else if (!ty) push({ t: "push.dmTyping", userId: key, stop: true });
     }
   }));
+  return fr;
 }
 
 async function fetchNew(key, afterId, myGen) {
   try {
     const ref = f.ref(f.db, `dmlog/${pairOf(me, key)}`);
-    const q = f.query(ref, f.orderByKey(), f.startAfter(String(afterId)), f.limitToLast(50));
-    const rows = Object.entries((await f.get(q)).val() ?? {})
-      .map(([k, m]) => ({ id: Number(k), from: m?.from, to: m?.to, text: String(m?.text ?? ""), at: m?.at ?? 0 }))
+    const q = f.query(ref, f.orderByKey(), f.startAfter(pad(afterId)), f.limitToLast(50));
+    const rows = Object.values((await f.get(q)).val() ?? {})
+      .map((m) => ({ id: Number(m?.id), from: m?.from, to: m?.to, text: String(m?.text ?? ""), at: m?.at ?? 0, ...(m?.via ? { via: m.via } : {}) }))
       .filter((m) => Number.isFinite(m.id) && m.id > afterId)
       .sort((a, b) => a.id - b.id);
     if (myGen !== gen) return;
     const fr = friends.get(key);
     for (const msg of rows) {
       if (msg.from === key && fr) fr.unread = true;
-      push({ t: "push.dm", msg, from: { id: msg.from, username: msg.from === key ? nameOf(fr?.prof) : (getAccount()?.name ?? "") } });
+      push({ t: "push.dm", msg, from: { id: msg.from, username: msg.from === key ? nameOf(fr) : (getAccount()?.name ?? "") } });
     }
   } catch (e) { /* the next message brings them */ }
 }
@@ -359,41 +362,60 @@ function unwatchFriend(key) {
   friends.delete(key);
 }
 
-/* ---------- the Arcade: who's playing what elsewhere ---------- */
+// Who's a friend: the roster ∪ the Arcade's member list, minus me.
+function syncFriends(myGen) {
+  const want = new Set([...rosterKeys, ...memberKeys]);
+  want.delete(me);
+  for (const k of want) if (k.startsWith("arc_")) watchFriend(k, myGen);
+  for (const k of [...friends.keys()]) if (!want.has(k)) unwatchFriend(k);
+  pushFriendsSoon();
+}
+
+/* ---------- the Arcade: every member, and what they're doing ---------- */
 
 async function pollMembers() {
-  const a = getAccount();
-  if (!a?.session || !me) return;
+  if (!me) return;
   membersAt = Date.now();
   const myGen = gen;
-  let members;
+  let list;
+  try { list = (await post("/arcade-presence", {}))?.members; } catch (e) { return; }
+  if (myGen !== gen || !Array.isArray(list)) return;
+  let listChanged = false;
+  const keys = new Set();
+  for (const m of list) {
+    if (!m?.id) continue;
+    const key = m.key || arcadeKeyOf(m.id);
+    if (key === me) continue;
+    keys.add(key);
+    const fr = friends.get(key) ?? watchFriend(key, myGen);
+    const was = fr.member;
+    fr.member = m;
+    fr.memberId = String(m.id);
+    if (!was) { listChanged = true; continue; }
+    if (was.name !== m.name || was.photo !== m.photo || was.emoji !== m.emoji) { listChanged = true; continue; }
+    if (was.online !== m.online || was.game !== m.game) {
+      if (inGame(fr.prof)) continue;               // (in this game: this game's status wins)
+      const sh = shownOf(fr);
+      push({ t: "push.presence", userId: key, username: nameOf(fr), ...sh,
+        lastOnline: sh.status === "offline" ? (fr.prof?.lastSeen ?? null) : undefined });
+    }
+  }
+  // (an empty answer — the Arcade unreachable — changes nobody)
+  if (keys.size) {
+    for (const k of memberKeys) if (!keys.has(k)) { listChanged = true; const fr = friends.get(k); if (fr) fr.member = null; }
+    memberKeys = keys;
+  }
+  if (listChanged) syncFriends(myGen);
+}
+
+async function loadUnread(myGen) {
   try {
-    const r = await fetch("/arcade-presence", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session: a.session }),
-    });
-    if (!r.ok) return;
-    members = (await r.json())?.members;
-  } catch (e) { return; }
-  if (myGen !== gen || !Array.isArray(members)) return;
-  const next = new Map();
-  for (const m of members) {
-    if (!m?.online || m.id == null) continue;
-    const game = typeof m.game === "string" && m.game && !OWN_GAME.test(m.game) ? m.game : null;
-    next.set(arcadeKeyOf(m.id), game ? { game } : {});
-  }
-  const changed = new Set();
-  for (const [k, v] of next) if (!elsewhere.has(k) || elsewhere.get(k).game !== v.game) changed.add(k);
-  for (const k of elsewhere.keys()) if (!next.has(k)) changed.add(k);
-  elsewhere = next;
-  for (const k of changed) {
-    const fr = friends.get(k);
-    if (!fr?.prof || inGame(fr.prof)) continue;   // (in this game: this game's status wins)
-    const sh = shownOf(k, fr.prof);
-    push({ t: "push.presence", userId: k, username: nameOf(fr.prof), ...sh,
-      lastOnline: sh.status === "offline" ? (fr.prof.lastSeen ?? null) : undefined });
-  }
+    const r = await messages("unread");
+    if (myGen !== gen) return;
+    const u = r.unread ?? {};
+    for (const [k, fr] of friends) fr.unread = Number(u[k]) > 0;
+    pushFriendsSoon();
+  } catch (e) { /* the dots come with the next message */ }
 }
 
 function tick() {
@@ -444,24 +466,31 @@ export async function start(account) {
     if (myGen !== gen) return;
     unsubs.push(f.onValue(f.ref(f.db, ROSTER), (snap) => {
       if (myGen !== gen) return;
-      const keys = new Set([...Object.keys(snap.val() ?? {}), ...oldKeys]);
-      keys.delete(me);
-      for (const k of keys) if (k.startsWith("arc_")) watchFriend(k, myGen);
-      for (const k of [...friends.keys()]) if (!keys.has(k)) unwatchFriend(k);
-      pushFriendsSoon();
+      rosterKeys = new Set([...Object.keys(snap.val() ?? {}), ...oldKeys]);
+      syncFriends(myGen);
     }));
   });
 
   // The connection: "Reconnecting…" while it's down, everything fresh after.
+  let firstConnect = true;
   unsubs.push(f.onValue(f.ref(f.db, ".info/connected"), (snap) => {
     if (myGen !== gen) return;
-    if (snap.val() === true) connectOverlay();
-    else O()?.disconnected();
+    if (snap.val() === true) {
+      connectOverlay();
+      if (!firstConnect) loadUnread(myGen);
+      firstConnect = false;
+    } else O()?.disconnected();
   }));
 
   connectOverlay();
   timer = setInterval(tick, 1000);
-  pollMembers();
+  pollMembers().then(() => loadUnread(myGen));
+
+  // Tank Brawl's own messages from before the Arcade kept them: to the
+  // Arcade, once (whoever gets here first; doing it twice is harmless).
+  f.get(f.ref(f.db, "names/~import")).then((s) => {
+    if (!s.exists() && myGen === gen) messages("import").catch(() => {});
+  }).catch(() => {});
 }
 
 export function stop() {
@@ -469,9 +498,10 @@ export function stop() {
   for (const un of unsubs) { try { un(); } catch (e) { /* gone */ } }
   unsubs = [];
   for (const k of [...friends.keys()]) unwatchFriend(k);
+  rosterKeys = new Set();
+  memberKeys = new Set();
   clearInterval(timer);
   clearTimeout(friendsPushTimer);
-  elsewhere = new Map();
   if (me) O()?.disconnected();
   me = null;
 }

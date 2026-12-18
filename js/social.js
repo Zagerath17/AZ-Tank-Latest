@@ -27,8 +27,8 @@
 //
 // FRIENDS, MESSAGES, INVITES: the Brothers Arcade overlay (Shift + Tab,
 // js/overlay.js), wired to this game by js/overlay-link.js. Every
-// member who has played is everyone's friend; there is no friends
-// screen any more.
+// Arcade member is everyone's friend, and messages are the Arcade's
+// (the same in every Arcade game); there is no friends screen any more.
 //
 // "PLAYING TANK BRAWL" on the Arcade: this page checks in with the
 // Arcade every minute while it's open (visible or not), and when the
