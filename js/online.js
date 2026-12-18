@@ -3,6 +3,7 @@
 //
 //   lobbies/{code}: {
 //     createdAt, hostId, state: "waiting" | "starting",
+//     kicked: { [accountKey]: true },   // removed by the host: can't rejoin
 //     round: { n, seed },     // pushed by the controller each round
 //     gear: { [key]: {x, y, type} },    // weapon pickups on the floor
 //     players: {
@@ -21,6 +22,11 @@
 // its own shots/death. The "controller" (host, or the first human
 // if the host left) also simulates the bots and pushes new rounds.
 // Colors come from join order. Max MAX_PLAYERS tanks (bots count).
+//
+// NO LOBBY CODES: Custom drops you straight into a lobby of your own,
+// and brothers come in through the overlay (Shift + Tab): the host
+// invites, or a friend picks "Join their lobby". The 4-digit code
+// still names the lobby in the database, but nobody ever sees it.
 // ================================================================
 
 import { onEnter, showScreen, toast, COLORS, COLOR_NAMES, tankSVG, paintVar, esc } from "./main.js";
@@ -90,6 +96,10 @@ export async function ensureFirebase() {
     orderByChild: dbMod.orderByChild,
     limitToLast: dbMod.limitToLast,
     startAt: dbMod.startAt,
+    // (the overlay's message history pages by key)
+    orderByKey: dbMod.orderByKey,
+    endBefore: dbMod.endBefore,
+    startAfter: dbMod.startAfter,
     push: dbMod.push,
     goOffline: dbMod.goOffline,
     goOnline: dbMod.goOnline,
@@ -131,7 +141,7 @@ function trackServerClock(f) {
     });
   } catch (e) { /* offset stays 0 — falls back to local time */ }
 }
-function serverNow() {
+export function serverNow() {
   return Date.now() + serverClockOffset;
 }
 
@@ -245,7 +255,23 @@ export function lobbyInfo() {
     code: current.code,
     players: Object.keys(current.playersCache ?? {}).length,
     isHost: !!current.isHost,
+    waiting: (current.lastLobby?.state ?? "waiting") === "waiting",
   };
+}
+
+// The lobby as the overlay sees it: who's in it (by account), and who
+// hosts. Bots aren't members.
+export function lobbyView() {
+  const lob = current?.lastLobby;
+  if (!current || !lob) return null;
+  const players = lob.players ?? {};
+  const members = Object.values(players)
+    .filter((p) => p && !p.bot && p.ukey)
+    .map((p) => ({ userId: p.ukey, username: p.name ?? "Player" }));
+  return { id: current.code, hostId: players[lob.hostId]?.ukey ?? null, members };
+}
+function announceLobby() {
+  try { social.lobbyChanged(lobbyView()); } catch (e) { /* the overlay is cosmetic */ }
 }
 
 // ---- outbound write coalescing -------------------------------------
@@ -329,7 +355,7 @@ function write(path, value) {
 
 /* ---------- create / join ---------- */
 
-async function createLobby() {
+export async function createLobby() {
   const f = await ensureFirebase();
 
   for (let attempt = 0; attempt < 25; attempt++) {
@@ -343,7 +369,6 @@ async function createLobby() {
       createdAt: f.serverTimestamp(),
       hostId: myId(),
       state: "waiting",
-      hideCode: localStorage.getItem("tank.hideCode.v1") === "1",
       settings: defaultSettings(),
       players: { [myId()]: {
         joinedAt: f.serverTimestamp(),
@@ -359,19 +384,21 @@ async function createLobby() {
     await enterLobby(code);
     return;
   }
-  throw new Error("Couldn't find a free code — try again.");
+  throw new Error("Couldn't make a lobby — try again.");
 }
 
 export async function joinLobby(code) {
   const f = await ensureFirebase();
   const snap = await f.get(f.ref(f.db, `lobbies/${code}`));
 
-  if (!snap.exists()) throw new Error("No lobby with that code.");
+  if (!snap.exists()) throw new Error("That lobby has closed.");
   const lobby = snap.val();
   const ids = Object.keys(lobby.players ?? {});
+  const ukey = social.getAccount()?.key;
+  if (ukey && lobby.kicked?.[ukey]) throw new Error("The host removed you from that lobby.");
 
   if (!ids.includes(myId())) {
-    if (lobby.state !== "waiting") throw new Error("That match has already started.");
+    if (lobby.state !== "waiting") throw new Error("Their match has already started — try again between rounds.");
     if (ids.length >= MAX_PLAYERS) throw new Error(`Lobby is full — ${MAX_PLAYERS} tanks max.`);
     await f.set(f.ref(f.db, `lobbies/${code}/players/${myId()}`), {
       joinedAt: f.serverTimestamp(),
@@ -385,6 +412,40 @@ export async function joinLobby(code) {
     });
   }
   await enterLobby(code);
+}
+
+// Custom on the menu: straight into your lobby — the one you're
+// already in, or a fresh one with you as host.
+export async function openCustom() {
+  if (current) { showScreen("screen-lobby"); return; }
+  if (!isConfigured) throw new Error("Online play isn't set up yet (firebase-config.js).");
+  await createLobby();
+}
+
+// Join a friend's lobby (the overlay's "Join their lobby", or accepting
+// an invite). Leaves the one you're in first.
+export async function joinFriendLobby(code) {
+  if (!code) throw new Error("They're not in a lobby any more.");
+  if (current?.code === String(code)) { showScreen("screen-lobby"); return; }
+  if (document.getElementById("screen-game")?.classList.contains("is-active") && !current) {
+    throw new Error("Leave your local game first.");
+  }
+  if (current) await leaveLobby();
+  await joinLobby(String(code));
+}
+
+// Host only: take a brother out of the lobby (between rounds). They
+// can't come back to this lobby.
+export async function kickFromLobby(ukey) {
+  if (!current) throw new Error("You're not in a lobby.");
+  if (!current.isHost) throw new Error("Only your lobby's host can do that.");
+  const lob = current.lastLobby ?? {};
+  if ((lob.state ?? "waiting") !== "waiting") throw new Error("You can remove players between rounds.");
+  const row = Object.entries(lob.players ?? {}).find(([, p]) => p && !p.bot && p.ukey === ukey);
+  if (!row) throw new Error("They're not in your lobby.");
+  if (row[0] === myId()) throw new Error("That's you.");
+  const f = await ensureFirebase();
+  await f.update(current.lobbyRef, { [`players/${row[0]}`]: null, [`kicked/${ukey}`]: true });
 }
 
 /* ---------- lobby lifecycle ---------- */
@@ -408,18 +469,21 @@ async function enterLobby(code) {
   current.unsub = subscribeLobby(f, code, () => {
     stopGame();
     toast("Lost connection to the lobby.");
-    exitToOnline();
+    exitToMenu();
   });
   showScreen("screen-lobby");
 }
 
-function exitToOnline() {
+function exitToMenu() {
   if (current) {
     try { current.unsub(); } catch { /* already gone */ }
     gcReset();
     current = null;
   }
-  showScreen("screen-online");
+  stopChat();
+  announceLobby();
+  showScreen("screen-menu");
+  social.setStatus("online");
 }
 
 async function leaveLobby() {
@@ -430,11 +494,12 @@ async function leaveLobby() {
   const c = current;
 
   stopGame(); // no-op if we weren't mid-match
-  const dest = "screen-online";
+  const dest = "screen-menu";
   if (!c) { showScreen(dest); return; }
 
   gcReset();
   current = null;
+  announceLobby();
   try { c.unsub(); } catch { /* already gone */ }
   showScreen(dest);
 
@@ -510,45 +575,6 @@ async function removeBot(id) {
   if (!current) return;
   const f = await ensureFirebase();
   await f.remove(f.ref(f.db, `lobbies/${current.code}/players/${id}`));
-}
-
-// The code display follows the HOST's synced toggle: when the host
-// hides the code (handy while streaming), it's hidden for everyone in
-// the room, and only the host gets the button. Copy still copies the
-// real code for whoever already has it.
-let hideWanted = false;   // what THIS client last asked for, for instant paint
-
-function renderLobbyCode(code, lobby) {
-  // Prefer the lobby's own value; fall back to what we just asked for so
-  // the first paint after a click is never blank or stale.
-  const hidden = lobby && "hideCode" in lobby ? !!lobby.hideCode : hideWanted;
-  // Am I the host? Prefer the snapshot, but fall back to what we
-  // already worked out. This used to read the snapshot ALONE, so the
-  // very first paint — which happens on entering the lobby, before any
-  // snapshot has arrived, with lobby === null — hid the button, and if
-  // a later render didn't run the host never got it back. That is the
-  // failure mode where the host simply has no hide button.
-  const host = lobby ? lobby.hostId === myId() : !!current?.isHost;
-
-  const el = document.getElementById("lobby-code");
-  if (el) el.textContent = hidden ? "••••" : (code ?? "····");
-
-  const label = document.getElementById("lobby-code-label");
-  if (label) {
-    label.textContent = hidden
-      ? (host ? "Lobby code — hidden from everyone" : "Lobby code — hidden by the host")
-      : "Lobby code — share it with friends";
-  }
-
-  const btn = document.getElementById("lobby-hide");
-  if (btn) {
-    btn.textContent = hidden ? "SHOW CODE" : "HIDE CODE";
-    btn.hidden = !host;                 // the host only
-  }
-  // The host keeps Copy either way (they know their own code); everyone
-  // else loses it while the code is hidden, or hiding would be pointless.
-  const copy = document.getElementById("lobby-copy");
-  if (copy) copy.hidden = hidden && !host;
 }
 
 /* ---------- custom-lobby match settings (host-controlled) ---------- */
@@ -831,7 +857,7 @@ function subscribeLobby(f, code, onError) {
     if (!snap.exists()) {
       stopGame();
       toast("Lobby closed.");
-      exitToOnline();
+      exitToMenu();
       return;
     }
     if (!seeded) {
@@ -869,7 +895,7 @@ function handleSnapshot(code, snap) {
   if (!snap.exists()) {
     stopGame();
     toast("Lobby closed.");
-    exitToOnline();
+    exitToMenu();
     return;
   }
 
@@ -1069,7 +1095,9 @@ function beginOnlineGame(code, lobby) {
   }
 
   current.inGame = true;
-  social.setStatus("round");
+  // "Playing Custom +2": the other people in the match (bots don't count).
+  const others = roster.filter((p) => !p.bot && p.id !== me).length;
+  social.setStatus("round", null, `Playing Custom${others ? ` +${others}` : ""}`);
 
   const setOpts = settingsToOpts(lobby);
   startOnlineGame({
@@ -1167,15 +1195,15 @@ function renderLobby(code, lobby) {
   current.isHost = isHost;
   current.lastLobby = lobby;
   if (lobby.state === "waiting") { current.versusShown = false; } // ready for the next match card
-  renderLobbyCode(code, lobby);
   social.setStatus("lobby", code);
+  announceLobby();
 
-  // Host with room (and an account) can beckon friends in.
+  // The host brings brothers in from the overlay.
   const socialBtn = document.getElementById("lobby-social");
   socialBtn.hidden = !(isHost && social.getAccount());
   renderSettings(lobby, isHost);
   const myIndex = entries.findIndex(([id]) => id === me);
-  if (myIndex === -1) { toast("You were removed from the lobby."); exitToOnline(); return; }
+  if (myIndex === -1) { toast("You were removed from the lobby."); exitToMenu(); return; }
   if (myIndex >= MAX_PLAYERS) { toast(`Lobby is full — ${MAX_PLAYERS} tanks max.`); leaveLobby(); return; }
 
   // Host migration: if the host vanished, the oldest HUMAN claims it.
@@ -1187,12 +1215,6 @@ function renderLobby(code, lobby) {
       .then((f) => f.update(current.lobbyRef, { hostId: me }))
       .catch(() => { /* retried on next snapshot */ });
   }
-
-  // Pass the ACTUAL lobby. This used to hand in `null`, so every render
-  // repainted the panel as "not hidden" — the toggle worked for a single
-  // frame and the very next snapshot put the code straight back. That is
-  // why the button looked completely dead.
-  renderLobbyCode(code, lobby);
 
   // Paint equipped in the Shop only ever reached the lobby at JOIN time,
   // so changing it while sitting in one updated the Shop preview and
@@ -1335,30 +1357,10 @@ export function syncLobbyPaint() {
 export function initOnline() {
   // Returning to the lobby (e.g. Back from the Shop) re-applies paint.
   onEnter("screen-lobby", syncLobbyPaint);
-  const codeInput = document.getElementById("join-code");
-  const createBtn = document.getElementById("btn-create");
-  const joinBtn = document.getElementById("btn-join");
   const startBtn = document.getElementById("lobby-start");
-  // The HOST's toggle hides the code for the WHOLE lobby: it's written
-  // to the lobby node, so every client's snapshot hides it together.
-  const hideBtn = document.getElementById("lobby-hide");
-  hideBtn.addEventListener("click", () => {
-    if (!current) return;
-    // No host test here. The button is only ever SHOWN to the host, and
-    // gating the click on current.lastLobby / current.isHost meant that
-    // whenever either was still undefined the handler returned and the
-    // button appeared dead — which is exactly what it was doing.
-    const lob = current.lastLobby;
-    const next = !(lob && "hideCode" in lob ? !!lob.hideCode : hideWanted);
-    hideWanted = next;
-    localStorage.setItem("tank.hideCode.v1", next ? "1" : "0"); // remembered for my next lobby
-    if (lob) lob.hideCode = next;                                // instant local paint
-    renderLobbyCode(current.code, lob);
-    write("hideCode", next);
-  });
-
+  // Invite = the overlay, where every brother is listed.
   document.getElementById("lobby-social").addEventListener("click", () => {
-    social.toggleInvitePanel();
+    window.ArcadeOverlay?.open();
   });
 
   // Match settings fold open/shut (host-only panel).
@@ -1383,29 +1385,9 @@ export function initOnline() {
     writeMany(up);
   });
 
-  const copyBtn = document.getElementById("lobby-copy");
-
-  onEnter("screen-online", () => {
-    document.getElementById("online-actions").hidden = !isConfigured;
-    document.getElementById("online-warning").hidden = isConfigured;
-  });
-
-  onEnter("screen-join", () => { codeInput.value = ""; });
-
-  codeInput.addEventListener("input", () => {
-    codeInput.value = codeInput.value.replace(/\D/g, "").slice(0, 4);
-  });
-  codeInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") joinBtn.click();
-  });
-
-  createBtn.addEventListener("click", guard(createBtn, createLobby));
-
-  joinBtn.addEventListener("click", guard(joinBtn, async () => {
-    const code = codeInput.value.trim();
-    if (!/^\d{4}$/.test(code)) throw new Error("Enter the 4-digit code.");
-    await joinLobby(code);
-  }));
+  // Custom on the menu: straight into a lobby.
+  const customBtn = document.getElementById("menu-custom");
+  customBtn?.addEventListener("click", guard(customBtn, openCustom));
 
   startBtn.addEventListener("click", guard(startBtn, startMatch));
 
@@ -1424,14 +1406,4 @@ export function initOnline() {
   });
 
   document.getElementById("lobby-leave").addEventListener("click", () => leaveLobby());
-
-  copyBtn.addEventListener("click", async () => {
-    if (!current) return;
-    try {
-      await navigator.clipboard.writeText(current.code);
-      toast("Code copied.");
-    } catch {
-      toast(`Copy blocked by the browser — code is ${current.code}.`);
-    }
-  });
 }
