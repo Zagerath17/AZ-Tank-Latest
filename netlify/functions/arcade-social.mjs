@@ -26,7 +26,14 @@
 //                          event the Events URL missed.
 // POST /arcade-messages    { session, op, ... } — acts for the player the
 //                          session belongs to, never anyone else:
-//   op "send"    { to, text }       → { msg }
+//   op "send"    { to, text, online? } → { msg }
+//   op "invite"  { to, online? }    → { msg } — the invite to my lobby is a
+//                                     message from me, exactly
+//                                     "<my name> invited you to play Tank Brawl"
+//   (online: the page saw them online — here, in another game or on the
+//    Arcade. Then, or when the Arcade's member list says so, the message
+//    goes with "notify": false: only offline players get a phone
+//    notification.)
 //   op "history" { with, before? }  → { messages, more, seen }
 //   op "read"    { with }           → { upTo, at } | {}
 //   op "typing"  { to, stop? }      → {}
@@ -45,6 +52,7 @@ const ARCADE_URL = "https://brothers-arcade.netlify.app";
 // (the game's Realtime Database — public, like js/firebase-config.js)
 const DB_URL = (process.env.FIREBASE_DATABASE_URL || "https://tank-brawl-49249-default-rtdb.firebaseio.com").replace(/\/+$/, "");
 const OWN_GAME = /^tank\s*brawls?$/i;
+const GAME_NAME = "Tank Brawl";
 const MEMBERS_TTL_MS = 15000;
 const CATCH_UP_EVERY_MS = 30000;
 
@@ -305,6 +313,37 @@ async function importOld(key) {
   return { imported, skipped };
 }
 
+/* ---------- sending: phone notifications only for offline players ---------- */
+
+// The same cleaning as the page's account name (js/social.js cleanName):
+// an invite is recognised by "<sender's name> invited you to play …", so
+// the name in it must be the one the overlays show.
+function cleanName(name) {
+  const s = String(name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
+  return Array.from(s).slice(0, 32).join("") || "Player";
+}
+
+// Online anywhere: the page says so (it sees Tank Brawl's own players
+// live), or the Arcade's member list (still warm here) does.
+function isOnline(to, pageSays) {
+  if (pageSays === true) return true;
+  const m = membersCache.members && Date.now() - membersCache.at < 60000
+    ? membersCache.members.find((x) => x.id === to) : null;
+  return !!m?.online;
+}
+
+// POST /api/messages, with "notify": false when they're online. An Arcade
+// that refuses the field (a 400 that isn't one of its own errors) gets the
+// message again without it.
+async function sendMessage(as, to, text, notify, key) {
+  try {
+    return await arcade("POST", "/api/messages", notify ? { as, to, text } : { as, to, text, notify: false }, key);
+  } catch (e) {
+    if (notify || e?.status !== 400 || /say something|yourself/i.test(e?.message || "")) throw e;
+    return arcade("POST", "/api/messages", { as, to, text }, key);
+  }
+}
+
 /* ---------- the routes ---------- */
 
 async function presenceRoute(body, key) {
@@ -337,10 +376,14 @@ async function messagesRoute(body, key) {
   const other = (v) => (typeof v === "string" || typeof v === "number") && String(v) && String(v).length <= 128 ? String(v) : null;
   try {
     switch (body.op) {
-      case "send": {
+      case "send":
+      case "invite": {
         const to = other(body.to);
         if (!to || to === as) return json({ error: "They are not in the Brothers Arcade" }, 400);
-        const r = await arcade("POST", "/api/messages", { as, to, text: String(body.text ?? "").slice(0, 4000) }, key);
+        const text = body.op === "invite"
+          ? `${cleanName(me.name)} invited you to play ${GAME_NAME}`
+          : String(body.text ?? "").slice(0, 4000);
+        const r = await sendMessage(as, to, text, !isOnline(to, body.online), key);
         const m = msgOut(r.msg);
         if (!m) return json({ error: "The Brothers Arcade could not be reached — try again" }, 502);
         // (straight to the pages here too — the Arcade's event will say the same)
