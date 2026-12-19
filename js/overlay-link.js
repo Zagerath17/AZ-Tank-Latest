@@ -11,12 +11,15 @@
 //             played Tank Brawl (the roster, names/~members — their
 //             profile is watched live) and those who haven't (from the
 //             Arcade's member list; member: true, only "Message").
-//   Status    in this game: "In menu", "In a Custom lobby",
-//             "Playing Custom +2", "Playing Local"; not in this game,
-//             what the Arcade says (another game in blue, "Online" in
-//             green); else "Last online …". The member list comes
-//             through /arcade-presence (netlify/functions/arcade-social
-//             .mjs) at start and every 20 s while the overlay is open.
+//   Status    this game's own lines — "In menu", "In a Custom lobby",
+//             "Playing Custom +2", "Playing Local" — ONLY for someone who
+//             is in Tank Brawl right now: their status is backed by a
+//             heartbeat from the last 3 minutes, and they haven't tabbed
+//             away into another Arcade game. Anyone else shows what the
+//             Arcade says: "Playing <game>" in blue, "Online" in green,
+//             else "Last online …". The member list comes through
+//             /arcade-presence (netlify/functions/arcade-social.mjs) at
+//             start and every 20 s while the overlay is open.
 //   Is Online the card when a friend opens the game, once — not when
 //             they only reload (they must have been gone 12 s or more).
 //   Messages  the ARCADE's: one conversation per pair, the same in its
@@ -49,6 +52,11 @@ const OLD_INDEX = "names/~arcade";     // (v9.3's name index: early sign-ins)
 const CAME_AFTER_MS = 12000;           // gone at least this long → "Is Online"
 const MEMBERS_EVERY_MS = 20000;        // the Arcade's member list, while open
 const TYPING_FRESH_MS = 6000;
+// A status is believed only while its heartbeat (lastSeen, every minute
+// while the game is open) is this fresh: a game that closed without
+// saying so must not keep showing "In menu".
+const FRESH_MS = 3 * 60000;
+const RECHECK_MS = 15000;
 
 // What a profile's status means here: [overlay status, default line].
 const HERE = {
@@ -57,7 +65,7 @@ const HERE = {
   round: ["in_game", "Playing Custom"],
   local: ["single", "Playing Local"],
 };
-const inGame = (p) => !!HERE[p?.status];
+const inGame = (p) => !!HERE[p?.status] && serverNow() - (Number(p.lastSeen) || 0) < FRESH_MS;
 
 let me = null;            // my account key while linked
 let f = null;             // the Firebase bundle
@@ -99,9 +107,14 @@ function arcadeShown(m) {
   return m.game && !OWN_GAME.test(m.game) ? { status: "elsewhere", game: m.game } : { status: "arcade" };
 }
 
+// This game's own line only for someone in it right now; a tab left in
+// the background while they play another Arcade game counts as that game.
 function shownOf(fr, prof = fr?.prof) {
-  const h = HERE[prof?.status];
-  if (h) return { status: h[0], activity: prof.activity || h[1] };
+  const elsewhere = fr?.member?.online && fr.member.game && !OWN_GAME.test(fr.member.game);
+  if (inGame(prof) && !(prof.away && elsewhere)) {
+    const h = HERE[prof.status];
+    return { status: h[0], activity: prof.activity || h[1] };
+  }
   return arcadeShown(fr?.member);
 }
 
@@ -113,6 +126,7 @@ function friendObj(key) {
   const fr = friends.get(key);
   const p = fr?.prof;
   const sh = shownOf(fr);
+  if (fr) fr.sig = JSON.stringify(sh);
   return {
     id: key,
     username: nameOf(fr),
@@ -280,15 +294,7 @@ function watchFriend(key, myGen) {
     if (fr.wasIn && !isIn) fr.offSince = Date.now();
     fr.wasIn = isIn;
     if (before.name !== fr.prof.name || before.photo !== fr.prof.photo || before.emoji !== fr.prof.emoji) pushFriendsSoon();
-    const sh = shownOf(fr);
-    const prevSh = shownOf(fr, before);
-    if (!came && sh.status === prevSh.status && sh.activity === prevSh.activity && sh.game === prevSh.game
-      && before.lastSeen === fr.prof.lastSeen) return;
-    push({
-      t: "push.presence", userId: key, username: nameOf(fr), ...sh,
-      lastOnline: sh.status === "offline" ? (fr.prof.lastSeen ?? null) : undefined,
-      came,
-    });
+    pushShown(key, fr, came);
   }));
 
   const pair = pairOf(me, key);
@@ -355,6 +361,17 @@ async function fetchNew(key, afterId, myGen) {
   } catch (e) { /* the next message brings them */ }
 }
 
+// What a friend is shown changed (or they came online): tell the overlay.
+function pushShown(key, fr, came) {
+  const sh = shownOf(fr);
+  const sig = JSON.stringify(sh);
+  const lastOnline = sh.status === "offline" ? (fr.prof?.lastSeen ?? null) : undefined;
+  if (!came && sig === fr.sig && (sh.status !== "offline" || lastOnline === fr.lastOnlineShown)) return;
+  fr.sig = sig;
+  fr.lastOnlineShown = lastOnline;
+  push({ t: "push.presence", userId: key, username: nameOf(fr), ...sh, lastOnline, came });
+}
+
 function unwatchFriend(key) {
   const fr = friends.get(key);
   if (!fr) return;
@@ -393,12 +410,7 @@ async function pollMembers() {
     fr.memberId = String(m.id);
     if (!was) { listChanged = true; continue; }
     if (was.name !== m.name || was.photo !== m.photo || was.emoji !== m.emoji) { listChanged = true; continue; }
-    if (was.online !== m.online || was.game !== m.game) {
-      if (inGame(fr.prof)) continue;               // (in this game: this game's status wins)
-      const sh = shownOf(fr);
-      push({ t: "push.presence", userId: key, username: nameOf(fr), ...sh,
-        lastOnline: sh.status === "offline" ? (fr.prof?.lastSeen ?? null) : undefined });
-    }
+    if (was.online !== m.online || was.game !== m.game) pushShown(key, fr);
   }
   // (an empty answer — the Arcade unreachable — changes nobody)
   if (keys.size) {
@@ -418,7 +430,17 @@ async function loadUnread(myGen) {
   } catch (e) { /* the dots come with the next message */ }
 }
 
+let recheckAt = 0;
 function tick() {
+  // A status goes stale with no event to say so: look again now and then.
+  if (Date.now() - recheckAt > RECHECK_MS) {
+    recheckAt = Date.now();
+    for (const [k, fr] of friends) {
+      if (!fr.prof || fr.sig === undefined) continue;
+      if (fr.wasIn && !inGame(fr.prof)) { fr.wasIn = false; fr.offSince = Date.now(); }
+      if (JSON.stringify(shownOf(fr)) !== fr.sig) pushShown(k, fr);
+    }
+  }
   const open = !!O()?.isOpen?.();
   if (open && (!wasOpen ? Date.now() - membersAt > 5000 : Date.now() - membersAt > MEMBERS_EVERY_MS)) pollMembers();
   wasOpen = open;
