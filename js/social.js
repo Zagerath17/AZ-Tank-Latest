@@ -280,6 +280,8 @@ async function adoptArcadePlayer(player, session) {
 // The profile stays in the cloud; the Arcade signs them straight back in.
 function signOut() {
   if (account) setStatus("offline");
+  unhookPresence();
+  clearInterval(heartbeatTimer);
   stopListening();
   overlayLink.stop();
   account = null;
@@ -328,30 +330,83 @@ async function goOnline() {
   if (!account) return;
   try {
     const f = await ensureFirebase();
-    const meRef = f.ref(f.db, `users/${account.key}`);
-    await f.update(meRef, {
-      status: "online",
-      activity: null,
-      lobby: null,
-      dnd: getDnd(),
-      lastSeen: f.serverTimestamp(),
-    });
-    lastStatus = "online|||";
-    // Closing the game (or losing the connection): offline, stamped.
-    f.onDisconnect(meRef).update({ status: "offline", activity: null, lobby: null, lastSeen: f.serverTimestamp() });
+    want = { status: "online", lobby: null, activity: null };
+    hookPresence(f);
+    hookAway();
+    await writePresence(f);
     startListening();
     startHeartbeat();
   } catch (e) { /* offline play still works */ }
 }
 
-// Keep lastSeen fresh while the tab is active, so a friend's "last
-// active" time reflects roughly when they were really last around
-// (the onDisconnect leaves lastSeen at its most recent beat).
+// What I'm doing, as friends should see it (setStatus keeps it).
+let want = { status: "online", lobby: null, activity: null };
+function writePresence(f) {
+  if (!account) return Promise.resolve();
+  lastStatus = `${want.status}|${want.lobby ?? ""}|${want.activity ?? ""}|`;
+  return f.update(f.ref(f.db, `users/${account.key}`), {
+    status: want.status,
+    activity: want.activity ?? null,
+    lobby: want.lobby ?? null,
+    away: (typeof document !== "undefined" && document.hidden) || null,
+    dnd: getDnd(),
+    lastSeen: f.serverTimestamp(),
+  });
+}
+
+// "away": the game's tab is in the background (on a phone: another app
+// or tab is in front). Friends then see the Arcade's "Playing <game>" if
+// they're in another Arcade game, rather than this game's "In menu".
+let awayHooked = false;
+function hookAway() {
+  if (awayHooked || typeof document === "undefined" || !document.addEventListener) return;
+  awayHooked = true;
+  document.addEventListener("visibilitychange", () => {
+    if (!account) return;
+    const key = account.key;
+    ensureFirebase()
+      .then((f) => f.update(f.ref(f.db, `users/${key}`), { away: document.hidden || null, lastSeen: f.serverTimestamp() }))
+      .catch(() => {});
+  });
+}
+
+// "Mark me offline when I'm gone" (onDisconnect) is carried out by the
+// database the moment a connection drops — and then FORGOTTEN. Phones
+// drop and remake connections all the time, so it is given again every
+// time the connection (re)opens, followed by what I'm doing now (the
+// drop has just marked me offline). Given once only, the first blip
+// left every later status behind for good when the game closed:
+// friends saw "In menu" for hours.
+let presenceUnsub = null;
+let presenceKey = null;
+function hookPresence(f) {
+  const key = account?.key;
+  if (!key || presenceKey === key) return;
+  try { presenceUnsub?.(); } catch (e) { /* gone */ }
+  presenceKey = key;
+  presenceUnsub = f.onValue(f.ref(f.db, ".info/connected"), (snap) => {
+    if (snap.val() !== true || account?.key !== key) return;
+    const meRef = f.ref(f.db, `users/${key}`);
+    Promise.resolve(f.onDisconnect(meRef).update({ status: "offline", activity: null, lobby: null, away: null, lastSeen: f.serverTimestamp() }))
+      .then(() => writePresence(f))
+      .catch(() => {});
+  });
+}
+function unhookPresence() {
+  try { presenceUnsub?.(); } catch (e) { /* gone */ }
+  presenceUnsub = null;
+  presenceKey = null;
+}
+
+// Keep lastSeen fresh while the game is open — hidden tab or not — every
+// minute. Friends trust "In menu", "In a Custom lobby" and so on only
+// while it's fresh (overlay-link.js): a status nobody is backing up any
+// more is shown as what the Arcade says instead.
 let heartbeatTimer = 0;
 function startHeartbeat() {
   clearInterval(heartbeatTimer);
   const beat = () => {
-    if (!account || document.hidden) return;
+    if (!account) return;
     ensureFirebase()
       .then((f) => f.update(f.ref(f.db, `users/${account.key}`), { lastSeen: f.serverTimestamp() }))
       .catch(() => {});
@@ -374,6 +429,7 @@ export function setStatus(status, lobbyCode = null, activity = null) {
   const lobby = status === "lobby" ? lobbyCode : null;
   const sig = `${status}|${lobby ?? ""}|${activity ?? ""}|`;
   overlayLink.selfStatus(status, activity);
+  if (status !== "offline") want = { status, lobby, activity };
   if (sig === lastStatus) return;
   lastStatus = sig;
   ensureFirebase()

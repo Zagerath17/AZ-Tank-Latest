@@ -114,8 +114,10 @@ line to the pages).
   played (the roster at `names/~members`) and those who haven't (from
   the Arcade's member list: they can be messaged, not invited). No
   search, no requests. Each shows what they're doing: "In menu",
-  "In a Custom lobby", "Playing Custom +2", "Playing Local"; not in this
-  game, what the Arcade says ("Playing Frogger 2 Online" in blue,
+  "In a Custom lobby", "Playing Custom +2", "Playing Local" — only while
+  they're in Tank Brawl right now (a heartbeat from the last 3 minutes,
+  and not tabbed away into another Arcade game); otherwise what the
+  Arcade says ("Playing Frogger 2 Online" in blue,
   "Online" in green — the member list is asked for at start and every
   20 s while the overlay is open); else "Last online …".
 - **Messages are the Arcade's**: one conversation per pair, the same in
