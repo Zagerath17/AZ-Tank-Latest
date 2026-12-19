@@ -112,7 +112,7 @@ line to the pages).
   "‘Shift + Tab’ for Overlay" shows for 7 seconds when the game starts.
 - **Friends** are **every Brothers Arcade member** — those who have
   played (the roster at `names/~members`) and those who haven't (from
-  the Arcade's member list: they can be messaged, not invited). No
+  the Arcade's member list: they can be messaged and invited). No
   search, no requests. Each shows what they're doing: "In menu",
   "In a Custom lobby", "Playing Custom +2", "Playing Local" — only while
   they're in Tank Brawl right now (a heartbeat from the last 3 minutes,
@@ -121,8 +121,10 @@ line to the pages).
   "Online" in green — the member list is asked for at start and every
   20 s while the overlay is open); else "Last online …".
 - **Messages are the Arcade's**: one conversation per pair, the same in
-  the Arcade's Chat tab and in every Arcade game ("from Frogger 2
-  Online" under one written there), with "Seen" and "is typing…".
+  the Arcade's Chat tab and in every Arcade game (each shows just its
+  time), with "Seen" and "is typing…". A message to someone who is
+  online — in Tank Brawl, another game, or on the Arcade — goes with
+  `"notify": false`, so only offline players get a phone notification.
   `/arcade-messages` sends, loads and marks them read — always as the
   signed-in player. New ones reach the pages through Firebase
   (`dms/ax~{a}~{b}` and `dmlog/ax~{a}~{b}`, written by the function):
@@ -131,9 +133,16 @@ line to the pages).
   the key; anything it misses is caught up while someone has the
   overlay open). Tank Brawl's own messages from v9.5 are handed to the
   Arcade once.
-- **Lobbies**: the host invites (the friend gets a JOIN pop-up),
-  anyone can "Join their lobby", and the host can kick between rounds
-  (a kicked player can't come back to that lobby). No spectating.
+- **Lobbies**: the host invites — the invite is a **message** from the
+  host, exactly "<host> invited you to play Tank Brawl" (written by
+  `/arcade-messages`, op `invite`), shown in the chat as a card with a
+  blue **Play** button that joins the lobby. Anyone can be invited, also
+  someone offline or in another game: it waits in their messages (and
+  the Arcade's Chat tab). Anyone can "Join their lobby", and the host
+  can kick between rounds (a kicked player can't come back to that
+  lobby). No spectating.
+- **The pin** (top right of the chat): the chat stays on screen over
+  the game after the overlay closes, until it's unpinned.
 - **"Is Online"** cards pop up when a brother opens the game (not when
   they only reload).
 

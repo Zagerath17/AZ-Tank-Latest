@@ -1,4 +1,4 @@
-// Brothers Arcade overlay - Shift+Tab, like Steam's (2026-12-17).
+// Brothers Arcade overlay - Shift+Tab, like Steam's (2026-12-18).
 //
 // One self-contained file (its own styles, no libraries) that any game of the Brothers Arcade
 // can use as it is - black, with the Arcade's yellow (#FEB902): the screen darkens, a bar along the top (the game's name, the time, how to
@@ -10,6 +10,10 @@
 // starting to play ("Is Online"), show as cards in the bottom right. While it is open no key
 // reaches the game, and nothing under it can be clicked; the game keeps running.
 // When the game starts, "'Shift + Tab' for Overlay" shows in the top left for 7 seconds.
+// A pin at the top right of the chat window keeps the chat on screen over the game after the
+// overlay closes (it can still be read and typed in), until it is unpinned or the game closes.
+// An invite to a lobby is a message ("Ann invited you to play The Game", sent by the game's
+// server for the host): the chat shows it as a card with a big blue Play button (Steam-like).
 //
 // The page connects it to its server (see ArcadeOverlay.connect below and OVERLAY-HANDOFF.md):
 //   ArcadeOverlay.connect({ rpc, me, friends, lobby, actions })   once signed in, and again
@@ -17,7 +21,8 @@
 //   ArcadeOverlay.push(msg)        every message the server pushes (it takes what it needs)
 //   ArcadeOverlay.disconnected()   the connection dropped (it says "Reconnecting...")
 //   ArcadeOverlay.hint()           show "'Shift + Tab' for Overlay" (the game started)
-//   ArcadeOverlay.open() / close() / toggle() / isOpen()
+//   ArcadeOverlay.open() / close() / toggle() / isOpen() / isPinned()
+//   ArcadeOverlay.focusGame = fn   (optional) gives the keyboard back to the game (Esc in the pinned chat)
 (() => {
   if (window.ArcadeOverlay) return;                 // (loaded once; the page may load it again)
 
@@ -29,19 +34,24 @@
 @keyframes ao-fade { from { opacity: 0; } to { opacity: 1; } }
 .ao-root *, .ao-toasts *, .ao-hint { box-sizing: border-box; }
 .ao-root button { font: inherit; color: inherit; cursor: pointer; }
+/* (the page's own button styles stay out: no minimum width, margins, capitals... from the page's buttons) */
+.ao-root button, .ao-toasts button, button.ao-touch { -webkit-appearance: none; appearance: none; min-width: 0; min-height: 0; max-width: none; margin: 0;
+  text-transform: none; letter-spacing: normal; text-shadow: none; box-shadow: none; float: none; text-decoration: none; }
 .ao-bar { position: absolute; left: 0; right: 0; top: 0; height: 46px; display: flex; align-items: center; gap: 16px; padding: 0 16px;
   background: #000; border-bottom: 1px solid ${ACCENT}; }
-.ao-game { color: ${ACCENT}; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; font-size: 13px; }
-.ao-clock { margin-left: auto; color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; }
-.ao-keys { color: #8a8a8a; font-size: 12px; }
-.ao-x { background: none; border: 1px solid ${ACCENT}; border-radius: 6px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; color: #bbb; }
+.ao-game { color: ${ACCENT}; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; font-size: 13px;
+  min-width: 0; flex: 0 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ao-clock { margin-left: auto; color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; flex: none; white-space: nowrap; }
+.ao-keys { color: #8a8a8a; font-size: 12px; flex: none; white-space: nowrap; }
+.ao-x { background: none; border: 1px solid ${ACCENT}; border-radius: 6px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; color: #bbb; flex: none; }
 .ao-x svg { display: block; }
+.ao-root .ao-x { color: #bbb; }
 .ao-x:hover { border-color: ${ACCENT}; color: ${ACCENT}; }
 .ao-panel { position: absolute; z-index: 1; background: #050505; border: 1px solid ${ACCENT}; border-radius: 8px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, .7); display: flex; flex-direction: column; }
 .ao-panel.ao-front { z-index: 2; }
 /* windows: moved by their top strip, resized by any edge or corner (remembered on this device) */
-.ao-friends .ao-head, .ao-chat .ao-tabs, .ao-chead { cursor: move; touch-action: none; }
+.ao-friends .ao-head, .ao-chat .ao-ctop, .ao-chead { cursor: move; touch-action: none; }
 .ao-rz { position: absolute; z-index: 4; touch-action: none; }
 .ao-rz-n, .ao-rz-s { left: 10px; right: 10px; height: 8px; cursor: ns-resize; }
 .ao-rz-e, .ao-rz-w { top: 10px; bottom: 10px; width: 8px; cursor: ew-resize; }
@@ -80,8 +90,17 @@
 .ao-menu button:hover, .ao-menu button:focus-visible { background: ${ACCENT}; color: #000; outline: none; }
 .ao-menu .ao-mhead { padding: 6px 12px 8px; color: ${ACCENT}; font-weight: 700; border-bottom: 1px solid ${ACCENT}; margin-bottom: 4px; }
 .ao-menu .ao-note { padding: 6px 12px; color: #8a8a8a; font-size: 12px; }
-.ao-chat { left: 50%; top: 50%; width: min(560px, calc(100vw - 380px)); height: min(460px, calc(100vh - 120px)); transform: translate(-60%, -45%); min-width: 300px; }
-.ao-tabs { display: flex; gap: 2px; padding: 6px 6px 0; background: #0c0c0c; border-bottom: 1px solid ${ACCENT}; overflow-x: auto; border-radius: 7px 7px 0 0; flex: none; }
+.ao-chat { left: 50%; top: 50%; width: min(560px, calc(100% - 380px)); height: min(460px, calc(100% - 120px)); transform: translate(-60%, -45%); min-width: 300px; }
+/* the chat's top strip: its tabs, and the pin at the top right */
+.ao-ctop { display: flex; align-items: flex-end; background: #0c0c0c; border-bottom: 1px solid ${ACCENT}; border-radius: 7px 7px 0 0; flex: none; }
+.ao-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; padding: 6px 6px 0; overflow-x: auto; scrollbar-width: none; }
+.ao-tabs::-webkit-scrollbar { display: none; }
+.ao-root .ao-pin { flex: none; align-self: center; width: 30px; height: 30px; margin: 4px 6px; padding: 0; display: grid; place-items: center; border: 1px solid transparent;
+  border-radius: 6px; background: none; color: #8a8a8a; }
+.ao-root .ao-pin:hover { color: ${ACCENT}; border-color: ${ACCENT}; }
+.ao-root .ao-pin.ao-on { color: #000; background: ${ACCENT}; border-color: ${ACCENT}; }
+.ao-pin svg { display: block; }
+.ao-root .ao-back { display: none; flex: none; width: 30px; height: 30px; padding: 0; place-items: center; border: 1px solid ${ACCENT}; border-radius: 6px; background: none; color: ${ACCENT}; font-size: 18px; line-height: 1; }
 .ao-tab { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 10px; border: 1px solid ${ACCENT}; border-bottom: 0; border-radius: 6px 6px 0 0;
   background: #070707; color: #9a9a9a; max-width: 180px; white-space: nowrap; }
 .ao-tab.ao-on { background: #1d1606; color: #fff; }
@@ -91,19 +110,37 @@
 .ao-tab .ao-unread { width: 8px; height: 8px; }
 .ao-chead { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid ${ACCENT}; }
 .ao-msgs { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; scrollbar-color: #2a2a2a transparent; }
-.ao-more { align-self: center; background: none; border: 1px solid ${ACCENT}; border-radius: 12px; color: #9a9a9a; padding: 3px 10px; font-size: 12px; }
+.ao-root .ao-more { align-self: center; background: none; border: 1px solid ${ACCENT}; border-radius: 12px; color: #9a9a9a; padding: 3px 10px; font-size: 12px; }
 .ao-day { align-self: center; color: #666; font-size: 11px; margin: 6px 0 2px; }
 .ao-msg { max-width: 78%; padding: 6px 10px; border-radius: 10px; background: #141414; color: #e8e8e8; white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; }
 .ao-msg.ao-mine { align-self: flex-end; background: #241a05; border: 1px solid ${ACCENT}; }
 .ao-seen { align-self: flex-end; color: #8a8a8a; font-size: 11px; margin: -2px 2px 0; }
 .ao-typing { min-height: 18px; padding: 0 12px 4px; color: #9a9a9a; font-size: 12px; font-style: italic; }
 .ao-typing:empty { min-height: 0; padding: 0; }
-.ao-msg .ao-time { display: block; font-size: 10px; color: #6f6f6f; margin-top: 2px; text-align: right; }
-.ao-send { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid ${ACCENT}; background: #080808; border-radius: 0 0 7px 7px; }
-.ao-send textarea { flex: 1; resize: none; height: 38px; max-height: 120px; padding: 9px 10px; border-radius: 6px; border: 1px solid ${ACCENT}; background: #000; color: #fff;
-  font: inherit; outline: none; }
+.ao-msg .ao-time, .ao-inv .ao-time { display: block; font-size: 10px; color: #6f6f6f; margin-top: 2px; text-align: right; }
+/* an invite (Steam-like): "<i>Ann</i> invited you to play", the game's name in big letters, a big blue Play button */
+.ao-inv { align-self: flex-start; width: min(320px, 92%); padding: 10px 12px 8px; border-radius: 6px; background: #0f141b; border: 1px solid #2a3a4e;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .5); }
+.ao-inv.ao-mine { align-self: flex-end; }
+.ao-inv-t { color: #b8c4d0; font-size: 13px; }
+.ao-inv-t i { color: #fff; font-weight: 600; }
+.ao-inv-g { color: #fff; font-size: 21px; font-weight: 800; line-height: 1.2; margin: 3px 0 10px; overflow-wrap: anywhere; }
+.ao-inv.ao-mine .ao-inv-g { margin-bottom: 2px; }
+.ao-root .ao-inv-play { display: block; width: 100%; height: 42px; padding: 0; border: 0; border-radius: 3px; background: linear-gradient(180deg, #4aa3ff, #1d6ee6);
+  color: #fff; font-size: 17px; font-weight: 800; letter-spacing: .03em; text-align: center; }
+.ao-root .ao-inv-play:hover { background: linear-gradient(180deg, #62b1ff, #2a7cf2); }
+.ao-root .ao-inv-play:disabled { background: #232c38; color: #6d7a89; cursor: default; }
+.ao-inv-n { color: #8a96a3; font-size: 12px; margin-top: 6px; }
+.ao-inv-n:empty { display: none; }
+.ao-inv-n.ao-bad { color: #ff8a8a; }
+.ao-send { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid ${ACCENT}; background: #080808; border-radius: 0 0 7px 7px; flex: none; }
+.ao-send textarea { flex: 1; min-width: 0; margin: 0; resize: none; height: 38px; max-height: 120px; padding: 8px 10px; border-radius: 6px; border: 1px solid ${ACCENT};
+  background: #000; color: #fff; font: inherit; line-height: 20px; outline: none; overflow: hidden; scrollbar-width: thin; scrollbar-color: #3a3a3a transparent; }
+.ao-send textarea::-webkit-scrollbar { width: 6px; }
+.ao-send textarea::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 3px; }
+.ao-send textarea::-webkit-scrollbar-button { display: none; }
 .ao-send textarea:focus { border-color: ${ACCENT}; }
-.ao-send button { padding: 0 16px; border-radius: 6px; border: 0; background: ${ACCENT}; color: #000; font-weight: 800; }
+.ao-send button { flex: none; min-width: 64px; padding: 0 16px; border-radius: 6px; border: 0; background: ${ACCENT}; color: #000; font-weight: 800; }
 .ao-send button:disabled { opacity: .4; cursor: default; }
 .ao-err { color: #ff8a8a; font-size: 12px; padding: 0 12px 8px; min-height: 0; }
 .ao-status { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); color: #ffcf6a; font-size: 13px; }
@@ -123,19 +160,47 @@
 .ao-toast .ao-tk { color: #7a7a7a; font-size: 11px; margin-top: 2px; }
 .ao-touch { position: fixed; left: 0; top: 38%; z-index: 2147482997; width: 34px; height: 44px; border-radius: 0 10px 10px 0; border: 1px solid ${ACCENT};
   border-left: 0; background: rgba(0, 0, 0, .72); color: ${ACCENT}; font-size: 16px; display: none; place-items: center; padding: 0; }
-@media (pointer: coarse) { .ao-touch { display: grid; } }
+@media (pointer: coarse) {
+  .ao-touch { display: grid; }
+  .ao-send textarea { font-size: 16px; }          /* (phones zoom into a smaller text box) */
+  .ao-row { padding: 9px 12px; }
+  .ao-menu button { padding: 11px 12px; }
+}
+/* pinned: the chat stays over the game after the overlay closes - nothing else of the overlay, nothing darkened */
+.ao-root.ao-pinned:not(.ao-open) { display: block; background: transparent; pointer-events: none; animation: none; }
+.ao-root.ao-pinned:not(.ao-open) > :not(.ao-chat) { display: none; }
+.ao-root.ao-pinned:not(.ao-open) .ao-chat { pointer-events: auto; box-shadow: 0 6px 24px rgba(0, 0, 0, .6); }
 @media (max-width: 760px) {
+  .ao-bar { gap: 10px; padding: 0 10px; }
+  .ao-game { font-size: 12px; letter-spacing: .05em; }
   .ao-friends { left: 8px; right: 8px; width: auto; top: 54px; bottom: 8px; }
   .ao-chat { left: 8px; right: 8px; top: 54px; bottom: 8px; width: auto; height: auto; transform: none; min-width: 0; z-index: 3; }
+  .ao-root.ao-open .ao-back { display: grid; }
+  .ao-chead { padding: 8px 10px; }
+  .ao-root.ao-pinned:not(.ao-open) .ao-chat { left: auto; top: 8px; bottom: auto; width: min(340px, calc(100% - 16px)); height: min(300px, 46%); }
   .ao-keys { display: none; }
   .ao-rz { display: none; }
-  .ao-friends .ao-head, .ao-chat .ao-tabs, .ao-chead { cursor: default; }
+  .ao-friends .ao-head, .ao-chat .ao-ctop, .ao-chead { cursor: default; }
+  .ao-msg { max-width: 86%; }
+  .ao-toasts { right: 8px; bottom: 8px; left: 8px; align-items: flex-end; }
+  .ao-toast { width: min(290px, 100%); }
+}
+/* a phone on its side: little height - the windows use all of it, smaller strips */
+@media (max-height: 500px) and (min-width: 761px) {
+  .ao-friends { top: 54px; bottom: 8px; }
+  .ao-chat { top: 54px; bottom: 8px; height: auto; transform: translateX(-60%); }
+  .ao-chead { padding: 4px 12px; }
+  .ao-chead .ao-av { width: 28px; height: 28px; }
+  .ao-tabs { padding-top: 4px; }
+  .ao-root .ao-pin { margin: 2px 6px; }
+  .ao-send { padding: 6px 10px; }
+  .ao-root.ao-pinned:not(.ao-open) .ao-chat { left: auto; right: 8px; top: 8px; bottom: auto; width: min(380px, 46%); height: min(260px, 70%); transform: none; }
 }`;
 
   // ---- state
   const S = {
     rpc: null, me: null, friends: [], lobby: null, actions: {}, gameName: document.title || 'Game',
-    open: false, connected: false, chats: [], chat: null, conv: new Map(), typing: new Map(), typedAt: 0, sel: null, menu: null, clock: 0, prevFocus: null,
+    open: false, pinned: false, connected: false, chats: [], chat: null, conv: new Map(), typing: new Map(), typedAt: 0, sel: null, menu: null, clock: 0, prevFocus: null,
   };
   // (elsewhere: playing another Arcade game, f.game; arcade: online in the Arcade, no game open)
   const PLAYING = new Set(['in_game', 'single', 'editor', 'watching', 'elsewhere']);
@@ -180,6 +245,18 @@
     if (PLAYING.has(st)) return 'ao-sub ao-s-play';
     return st === 'arcade' ? 'ao-sub ao-s-on' : 'ao-sub ao-s-here';
   }
+  const touchOnly = () => !!(window.matchMedia && matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches);
+  // (the pinned chat, on screen while the overlay is closed)
+  const pinnedShown = () => !S.open && S.pinned && !!chatPanel;
+  // An invite is a message "<their name> invited you to play <game>" from them (the game's server sends it for the host of a
+  // lobby): shown as a card with a Play button. Only when the name in it is the sender's own.
+  const INVITE = /^(.{1,60}?) invited you to play (.{1,100})$/;
+  function inviteOf(m) {
+    const x = m && typeof m.text === 'string' ? INVITE.exec(m.text) : null;
+    if (!x) return null;
+    const sender = S.me && m.from === S.me.id ? S.me : friend(m.from);
+    return sender && sender.username === x[1] ? { game: x[2] } : null;
+  }
   const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const dayOf = (t) => new Date(t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
   const call = (t, args) => S.rpc ? S.rpc(t, args) : Promise.reject(new Error('Not connected'));
@@ -213,11 +290,24 @@
     let downOnBackdrop = false;
     root.addEventListener('pointerdown', (e) => { downOnBackdrop = e.target === root; if (S.menu && !S.menu.contains(e.target)) closeMenu(); });
     root.addEventListener('click', (e) => { if (e.target === root && downOnBackdrop) close(); downOnBackdrop = false; });
-    window.addEventListener('resize', () => { place(friendsPanel, 'friends'); if (chatPanel) place(chatPanel, 'chat'); });
+    const replace = () => { fitRoot(); place(friendsPanel, 'friends'); if (chatPanel) place(chatPanel, 'chat'); };
+    window.addEventListener('resize', replace);
+    // (a phone's keyboard covers the bottom of the screen: the overlay stays in the part still visible)
+    if (window.visualViewport) { visualViewport.addEventListener('resize', replace); visualViewport.addEventListener('scroll', fitRoot); }
     // keys typed into the overlay stop here: never the game's
     for (const t of ['keydown', 'keyup', 'keypress']) root.addEventListener(t, (e) => e.stopPropagation());
+    // (the pinned chat: a click or a touch on it is not the game's)
+    for (const t of ['mousedown', 'pointerdown', 'touchstart', 'wheel', 'click', 'dblclick', 'contextmenu']) root.addEventListener(t, (e) => { if (!S.open) e.stopPropagation(); });
     toasts = el('div', { class: 'ao-toasts', 'aria-live': 'polite' });
     touchBtn = el('button', { class: 'ao-touch', type: 'button', 'aria-label': 'Open the overlay (friends and messages)', text: '👥', onclick: () => toggle() });
+  }
+  function fitRoot() {
+    if (!root) return;
+    const v = window.visualViewport;
+    if (!v || !touchOnly()) { root.style.top = root.style.height = root.style.left = root.style.width = root.style.right = root.style.bottom = ''; return; }
+    root.style.top = `${Math.round(v.offsetTop)}px`; root.style.height = `${Math.round(v.height)}px`;
+    root.style.left = `${Math.round(v.offsetLeft)}px`; root.style.width = `${Math.round(v.width)}px`;
+    root.style.right = root.style.bottom = 'auto';
   }
   // (the page's body can be replaced - the lobby turning into the game in place: put them back)
   function attach() {
@@ -240,7 +330,7 @@
   function place(panel, name) {
     const g = geo[name], st = panel.style;
     if (!g || phone()) { st.left = st.top = st.width = st.height = st.right = st.bottom = st.transform = ''; return; }
-    const vw = window.innerWidth, vh = window.innerHeight;
+    const vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight;
     const w = Math.round(Math.min(Math.max(g.w, MIN[name][0]), vw)), h = Math.round(Math.min(Math.max(g.h, MIN[name][1]), vh - BAR));
     const x = Math.round(Math.min(Math.max(0, g.x), vw - w)), y = Math.round(Math.min(Math.max(BAR, g.y), vh - h));
     Object.assign(st, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`, right: 'auto', bottom: 'auto', transform: 'none' });
@@ -294,8 +384,9 @@
     attach();
     if (S.open) return;
     S.open = true;
-    S.prevFocus = document.activeElement;
-    try { S.prevFocus && S.prevFocus.blur && S.prevFocus.blur(); } catch (e) { /* */ }
+    S.prevFocus = chatBits && document.activeElement === chatBits.input ? S.prevFocus : document.activeElement;
+    try { S.prevFocus && S.prevFocus !== (chatBits && chatBits.input) && S.prevFocus.blur && S.prevFocus.blur(); } catch (e) { /* */ }
+    fitRoot();
     root.classList.add('ao-open');
     tick(); S.clock = setInterval(tick, 1000);
     render();
@@ -307,7 +398,24 @@
     closeMenu();
     root.classList.remove('ao-open');
     clearInterval(S.clock);
+    try { if (chatBits) chatBits.input.blur(); } catch (e) { /* */ }
     try { if (S.prevFocus && S.prevFocus.isConnected && S.prevFocus.focus) S.prevFocus.focus(); } catch (e) { /* */ }
+    if (pinnedShown()) renderChat(true);
+  }
+  // The pin (top right of the chat window): the chat stays over the game when the overlay closes.
+  function setPinned(on) {
+    S.pinned = !!on;
+    if (root) root.classList.toggle('ao-pinned', S.pinned);
+    if (chatBits) {
+      chatBits.pin.classList.toggle('ao-on', S.pinned);
+      chatBits.pin.setAttribute('aria-pressed', S.pinned ? 'true' : 'false');
+      chatBits.pin.title = S.pinned ? 'Unpin the messages' : 'Pin the messages: they stay on screen when the overlay closes';
+    }
+  }
+  // (Esc in the pinned chat, or a message sent there: the keyboard goes back to the game)
+  function backToGame() {
+    try { if (chatBits) chatBits.input.blur(); } catch (e) { /* */ }
+    try { if (typeof api.focusGame === 'function') api.focusGame(); else if (S.prevFocus && S.prevFocus.isConnected && S.prevFocus.focus) S.prevFocus.focus(); } catch (e) { /* */ }
   }
   function toggle() { S.open ? close() : open(); }
   function tick() { clock.textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
@@ -319,7 +427,15 @@
       if (!e.repeat) toggle();
       return;
     }
-    if (!S.open) return;
+    if (!S.open) {
+      // typing in the pinned chat: the keys are the chat's, never the game's (Esc gives the keyboard back to the game)
+      if (pinnedShown() && root.contains(e.target)) {
+        e.stopImmediatePropagation();
+        if (e.key === 'Escape') { e.preventDefault(); backToGame(); }
+        else if (chatBits && e.target === chatBits.input && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMsg(); }
+      }
+      return;
+    }
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); if (S.menu) closeMenu(); else close(); return; }
     if (root.contains(e.target)) {
       // typing in the overlay: the key does its normal thing there (letters, Tab, Enter on a
@@ -332,7 +448,7 @@
     e.preventDefault(); e.stopImmediatePropagation();
   }, true);
   window.addEventListener('keypress', (e) => {
-    if (!S.open) return;
+    if (!S.open) { if (pinnedShown() && root.contains(e.target)) e.stopImmediatePropagation(); return; }
     if (!root.contains(e.target)) e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
@@ -342,7 +458,8 @@
   function render() {
     if (!root || !S.open) return;
     statusBox.textContent = S.connected ? '' : 'Reconnecting…';
-    if (S.me) meBox.replaceChildren(avatar(S.me, 'ao-av'), el('div', { class: 'ao-who' }, el('span', { class: 'ao-name', text: S.me.username }), el('span', { class: S.me.status ? subCls(S.me) : 'ao-sub ao-s-here', text: S.me.status ? subOf(S.me) : 'In menu' })));
+    // (you: just the game you are playing - your lobby or menu is for your friends' lists)
+    if (S.me) meBox.replaceChildren(avatar(S.me, 'ao-av'), el('div', { class: 'ao-who' }, el('span', { class: 'ao-name', text: S.me.username }), el('span', { class: 'ao-sub ao-s-play', text: `Playing ${S.gameName}` })));
     const fs = [...S.friends].sort((a, b) => (ORDER[statusOf(a)] - ORDER[statusOf(b)]) || a.username.localeCompare(b.username));
     const playing = fs.filter(isPlaying), online = fs.filter((f) => !isPlaying(f) && statusOf(f) !== 'offline'), offline = fs.filter((f) => statusOf(f) === 'offline');
     countBox.textContent = `${playing.length + online.length} online`;
@@ -376,11 +493,12 @@
     if (A.spectate && (st === 'in_game' || (st === 'single' && f.watchable))) items.push(item('Spectate', () => act(() => A.spectate(f))));
     if (A.join && st === 'in_lobby' && !inMine) items.push(item('Join their lobby', () => act(() => A.join(f))));
     const lobbies = A.lobbies !== false;              // (a game without lobbies: actions.lobbies = false)
-    if (lobbies && here && !inMine && (!lob || host)) items.push(item('Invite to your lobby', () => invite(f)));
+    // (an invite is a message: anyone can get it, here or not - it waits in their messages)
+    if (lobbies && !inMine && (!lob || host)) items.push(item('Invite to your lobby', () => invite(f)));
     if (lobbies && host && inMine) items.push(item('Kick from your lobby', () => kick(f)));
     if (A.profile && !f.member) items.push(item('View profile', () => act(() => A.profile(f))));   // (f.member: in the Arcade, no account in this game)
     const notes = [];
-    if (lobbies && here && !inMine && lob && !host) notes.push(el('div', { class: 'ao-note', text: 'Only your lobby’s host can invite.' }));
+    if (lobbies && !inMine && lob && !host) notes.push(el('div', { class: 'ao-note', text: 'Only your lobby’s host can invite.' }));
     if (st === 'single' && !f.watchable && A.spectate) notes.push(el('div', { class: 'ao-note', text: 'Their game can’t be watched right now.' }));
     const m = S.menu = el('div', { class: 'ao-menu', role: 'menu' }, el('div', { class: 'ao-mhead', text: f.username }), ...items, ...notes);
     root.appendChild(m);
@@ -404,7 +522,8 @@
     try {
       let lob = myLobby();
       if (!lob) { const r = await call('lobby.create'); lob = S.lobby = r.lobby || null; if (!lob) throw new Error('Could not make a lobby'); }
-      await call('lobby.invite', { lobbyId: lob.id, userId: f.id });
+      const r = await call('lobby.invite', { lobbyId: lob.id, userId: f.id });
+      if (r && r.msg) { addMsg(r.msg); if (S.chat === f.id) renderChat(true); else renderTabs(); }
       flash(`Invited ${f.username} to your lobby.${S.actions.lobbyNote ? ' ' + S.actions.lobbyNote : ''}`);
     } catch (e) { flash(e.message, true); }
   }
@@ -462,20 +581,24 @@
   let chatBits = null;
   function renderChat(scroll) {
     if (!root) return;
-    if (S.chat == null) { if (chatPanel) chatPanel.remove(); chatPanel = null; chatBits = null; return; }
+    if (S.chat == null) { if (chatPanel) chatPanel.remove(); chatPanel = null; chatBits = null; if (!S.chats.length) setPinned(false); return; }
     if (!chatPanel) {
       const msgs = el('div', { class: 'ao-msgs', role: 'log', 'aria-live': 'polite' });
       const input = el('textarea', { rows: '1', maxlength: '1000', placeholder: 'Message…', 'aria-label': 'Message' });
       const send = el('button', { type: 'button', text: 'Send' });
       const err = el('div', { class: 'ao-err', role: 'alert' });
       const tabs = el('div', { class: 'ao-tabs', role: 'tablist' });
+      const pin = el('button', { class: 'ao-pin', type: 'button', 'aria-pressed': 'false', 'aria-label': 'Pin the messages', onclick: (e) => { e.stopPropagation(); setPinned(!S.pinned); } });
+      pin.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 1.6l4.2 4.2-1.3.6-2.3 2.3.3 3.3-1.2 1.2-2.9-2.9L3.5 14.8 2.4 14.8 2.4 13.7l4.2-4.3-2.9-2.9 1.2-1.2 3.3.3 2.3-2.3z" fill="currentColor"/></svg>';
+      const top = el('div', { class: 'ao-ctop' }, tabs, pin);
       const head = el('div', { class: 'ao-chead' });
+      const back = el('button', { class: 'ao-back', type: 'button', 'aria-label': 'Back to the friends list', text: '‹', onclick: (e) => { e.stopPropagation(); S.chat = null; renderChat(); } });
       const typing = el('div', { class: 'ao-typing', 'aria-live': 'polite' });
-      chatPanel = el('div', { class: 'ao-panel ao-chat' }, tabs, head, msgs, typing, err, el('div', { class: 'ao-send' }, input, send));
-      chatBits = { msgs, input, send, err, tabs, head, typing };
+      chatPanel = el('div', { class: 'ao-panel ao-chat' }, top, head, msgs, typing, err, el('div', { class: 'ao-send' }, input, send));
+      chatBits = { msgs, input, send, err, tabs, head, typing, pin, top, back };
       const go = () => sendMsg();
       send.addEventListener('click', go);
-      input.addEventListener('input', () => { conv(S.chat).draft = input.value; input.style.height = '38px'; input.style.height = `${Math.min(120, input.scrollHeight + 2)}px`; send.disabled = !input.value.trim();
+      input.addEventListener('input', () => { conv(S.chat).draft = input.value; fitInput(); send.disabled = !input.value.trim();
         // ("You are typing", to them: at most every 3 s while there is text)
         if (input.value.trim() && Date.now() - S.typedAt > 3000) { S.typedAt = Date.now(); S.typingTo = S.chat; call('dm.typing', { userId: S.chat }).catch(() => {}); }
         // ("stopped typing": the box emptied, or 5 s without a key)
@@ -486,12 +609,13 @@
         }
       });
       root.appendChild(chatPanel);
-      windowize(chatPanel, 'chat', () => [chatBits.tabs, chatBits.head]);
+      windowize(chatPanel, 'chat', () => [chatBits.top, chatBits.head]);
+      setPinned(S.pinned);
     }
     renderTabs();
     const f = friend(S.chat) || { id: S.chat, username: '…' };
     chatBits.head.className = `ao-chead ${statusOf(f) === 'offline' ? 'ao-offline' : 'ao-online'}`;
-    chatBits.head.replaceChildren(avatar(f, 'ao-av'),
+    chatBits.head.replaceChildren(chatBits.back, avatar(f, 'ao-av'),
       el('div', { class: 'ao-who' }, el('span', { class: 'ao-name', text: f.username }), el('span', { class: subCls(f), text: subOf(f) })));
     const c = conv(S.chat), b = chatBits;
     const out = [];
@@ -501,20 +625,61 @@
     let day = '';
     // (read receipt: under the last of your messages they have read)
     const seenMsg = c.seen ? [...c.msgs].reverse().find((m) => m.from === S.me?.id && m.id <= c.seen.id) : null;
+    // (only their newest invite can still be played)
+    const newestInvite = [...c.msgs].reverse().find((m) => m.from !== S.me?.id && inviteOf(m));
     for (const m of c.msgs) {
       const d = dayOf(m.at);
       if (d !== day) { day = d; out.push(el('div', { class: 'ao-day', text: d })); }
-      // (m.via: sent from another Arcade game - "11:09 PM · from Fate")
-      out.push(el('div', { class: `ao-msg${m.from === S.me?.id ? ' ao-mine' : ''}` }, m.text, el('span', { class: 'ao-time', text: m.via ? `${hhmm(m.at)} · from ${m.via}` : hhmm(m.at) })));
+      const inv = inviteOf(m);
+      // (just the time it was sent, wherever it was written)
+      if (inv) out.push(inviteCard(m, inv, f, m === newestInvite));
+      else out.push(el('div', { class: `ao-msg${m.from === S.me?.id ? ' ao-mine' : ''}` }, m.text, el('span', { class: 'ao-time', text: hhmm(m.at) })));
       if (m === seenMsg) out.push(el('div', { class: 'ao-seen', text: `Seen ${hhmm(c.seen.at)}` }));
     }
     renderTyping();
     const atEnd = b.msgs.scrollHeight - b.msgs.scrollTop - b.msgs.clientHeight < 40;
     b.msgs.replaceChildren(...out);
     if (scroll || atEnd) b.msgs.scrollTop = b.msgs.scrollHeight;
-    if (b.input.dataset.for !== String(S.chat)) { b.input.dataset.for = String(S.chat); b.input.value = c.draft; b.err.textContent = ''; }
+    if (b.input.dataset.for !== String(S.chat)) { b.input.dataset.for = String(S.chat); b.input.value = c.draft; b.err.textContent = ''; fitInput(); }
     b.send.disabled = !b.input.value.trim();
     if (S.open && document.activeElement !== b.input && !S.menu) b.input.focus({ preventScroll: true });
+  }
+  // The message box grows with its text up to 120 px; a scroll bar (thin and dark) only past that.
+  function fitInput() {
+    if (!chatBits) return;
+    const i = chatBits.input;
+    i.style.height = '38px';
+    const want = i.scrollHeight + 2;
+    i.style.height = `${Math.min(120, want)}px`;
+    i.style.overflowY = want > 120 ? 'auto' : 'hidden';
+  }
+  // An invite in the conversation: "<i>Ann</i> invited you to play", the game, a big blue Play button (joins their lobby).
+  // Yours to them: "You invited <i>Ben</i> to play" and the game.
+  function inviteCard(m, inv, f, newest) {
+    const mine = m.from === S.me?.id;
+    const from = mine ? S.me : (friend(m.from) || f);
+    const card = el('div', { class: `ao-inv${mine ? ' ao-mine' : ''}` },
+      el('div', { class: 'ao-inv-t' }, ...(mine ? ['You invited ', el('i', { text: f.username }), ' to play'] : [el('i', { text: from.username }), ' invited you to play'])),
+      el('div', { class: 'ao-inv-g', text: inv.game }));
+    if (!mine) {
+      const here = inv.game === S.gameName;
+      const st = statusOf(from);
+      const live = newest && (!here || st === 'in_lobby');
+      const note = el('div', { class: 'ao-inv-n', text: live ? '' : st === 'in_game' && newest ? 'Their game has started.' : 'This invite has expired.' });
+      const play = el('button', { class: 'ao-inv-play', type: 'button', text: 'Play', disabled: !live });
+      play.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!here) { note.className = 'ao-inv-n'; note.textContent = `Open ${inv.game} from the Brothers Arcade to join ${from.username}.`; return; }
+        if (!S.actions.join) return;
+        play.disabled = true; note.className = 'ao-inv-n'; note.textContent = 'Joining…';
+        try { await S.actions.join(from); note.textContent = ''; }
+        catch (err) { note.className = 'ao-inv-n ao-bad'; note.textContent = err.message || String(err); }
+        finally { play.disabled = false; }
+      });
+      card.append(play, note);
+    }
+    card.append(el('span', { class: 'ao-time', text: hhmm(m.at) }));
+    return card;
   }
   // "Ann is typing…" under the conversation, while they are (6 s after their last keystroke)
   let typingTimer = 0;
@@ -546,7 +711,7 @@
     try {
       const r = await call('dm.send', { userId: id, text });
       addMsg(r.msg);
-      b.input.value = ''; conv(id).draft = ''; b.input.style.height = '38px';
+      b.input.value = ''; conv(id).draft = ''; fitInput();
       S.typingTo = null; S.typedAt = 0; clearTimeout(S.typingIdle);   // (the message itself ends their "typing")
       renderChat(true);
     } catch (e) { chatErr(e.message); b.send.disabled = false; }
@@ -646,13 +811,17 @@
         if (other == null) break;
         if (m.msg.from === other) S.typing.delete(other);            // (their message is here: no longer typing)
         const mine = m.msg.from === S.me?.id;
-        const seen = S.open && S.chat === other && document.visibilityState === 'visible';
+        const seen = (S.open || pinnedShown()) && S.chat === other && document.visibilityState === 'visible';
         if (!mine) {
           if (seen) markRead(other);
           else {
             const f = friend(other); if (f) f.unread = (f.unread || 0) + 1;
             const name = m.from?.username || f?.username || 'A friend';
-            if (!S.open) toast({ name, text: m.msg.text, sub: 'Shift + Tab to reply', avatarOf: f || name, onclick: () => { const g = friend(other); if (g) openChat(g); } });
+            const inv = inviteOf(m.msg);
+            const touch = touchOnly();
+            const text = inv ? `Invited you to play ${inv.game}` : m.msg.text;
+            const sub = inv ? (touch ? 'Tap to see it' : 'Click to see it') : touch ? 'Tap to reply' : 'Shift + Tab to reply';
+            if (!S.open) toast({ name, text, sub, avatarOf: f || name, onclick: () => { const g = friend(other); if (g) openChat(g); } });
           }
         }
         render(); if (S.chat === other) renderChat(false); else renderTabs();
@@ -676,6 +845,6 @@
 
   // (tests: a friend's action by name, as from their menu)
   const _act = (name, what) => { const f = S.friends.find((x) => x.username === name); if (!f || !S.actions[what]) throw new Error(`no ${what} for ${name}`); return S.actions[what](f); };
-  window.ArcadeOverlay = { connect, push, disconnected, hint, open, close, toggle, isOpen: () => S.open, toast, _state: S, _act };
+  const api = window.ArcadeOverlay = { connect, push, disconnected, hint, open, close, toggle, isOpen: () => S.open, isPinned: () => pinnedShown(), focusGame: null, toast, _state: S, _act };
   if (document.body) attach(); else document.addEventListener('DOMContentLoaded', attach, { once: true });
 })();

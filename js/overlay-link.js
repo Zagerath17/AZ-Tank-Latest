@@ -23,8 +23,10 @@
 //   Is Online the card when a friend opens the game, once — not when
 //             they only reload (they must have been gone 12 s or more).
 //   Messages  the ARCADE's: one conversation per pair, the same in its
-//             Chat tab and in every Arcade game ("from Fate" under one
-//             written elsewhere). Requests go through /arcade-messages,
+//             Chat tab and in every Arcade game (each shows just its
+//             time). A message to someone who is online (here, in
+//             another game, or on the Arcade) asks for no phone
+//             notification — only offline players get one. Requests go through /arcade-messages,
 //             which acts only for the signed-in player. New messages,
 //             read receipts and "is typing" reach the page through the
 //             database, where the function relays them (its own sends,
@@ -33,8 +35,11 @@
 //               dmlog/ax~{a}~{b}/{id, 15 digits}: { id, from, to, text, at, via? }
 //             Unread dots come from the Arcade. Tank Brawl's own messages
 //             from before (v9.5) are handed to the Arcade once.
-//   Lobbies   Invite (host only) drops an invite in their inbox — the
-//             JOIN banner in social.js; Kick removes them (between
+//   Lobbies   Invite (host only) is a MESSAGE from the host, exactly
+//             "<host> invited you to play Tank Brawl" — the overlay shows
+//             it as a card with a blue Play button (joins the lobby). It
+//             can go to anyone, also someone offline or in another game:
+//             it waits in their messages. Kick removes them (between
 //             rounds) and keeps them out; "Join their lobby" walks you
 //             into theirs. There is no Spectate in this game.
 // ================================================================
@@ -118,7 +123,17 @@ function shownOf(fr, prof = fr?.prof) {
   return arcadeShown(fr?.member);
 }
 
-const nameOf = (fr) => String(fr?.member?.name ?? fr?.prof?.name ?? "Player");
+// (names cleaned the same way as the account's own name, social.js: an
+// invite is recognised by "<sender's name> invited you to play …", so the
+// name in it and the one the overlay shows must be the same)
+function clean(name) {
+  const s = String(name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
+  return Array.from(s).slice(0, 32).join("") || "Player";
+}
+const nameOf = (fr) => clean(fr?.member?.name ?? fr?.prof?.name);
+// Online anywhere: in Tank Brawl now, or online in the Arcade (there or in
+// any game). Messages to them ask for no phone notification.
+const onlineNow = (fr) => inGame(fr?.prof) || !!fr?.member?.online;
 const memberIdOf = (fr) => (fr?.memberId ?? fr?.prof?.arcadeId ?? fr?.member?.id ?? null);
 const listed = (fr) => !!(fr?.prof || fr?.member);
 
@@ -147,7 +162,7 @@ function meObj() {
   const a = getAccount();
   return {
     id: me,
-    username: a?.name ?? "Player",
+    username: clean(a?.name),
     photo: photoUrl(a?.photo),
     emoji: a?.emoji || undefined,
     status: selfShown.status,
@@ -205,7 +220,7 @@ async function rpc(t, args = {}) {
       while (sendTimes.length && now - sendTimes[0] > 10000) sendTimes.shift();
       if (sendTimes.length >= 6) throw new Error("Slow down a little");
       sendTimes.push(now);
-      const r = await messages("send", { to, text });
+      const r = await messages("send", { to, text, online: onlineNow(fr) });
       if (r.msg?.id != null) fr.lastId = Math.max(fr.lastId ?? 0, r.msg.id);   // (this page has it already)
       return { msg: r.msg };
     }
@@ -238,10 +253,18 @@ async function rpc(t, args = {}) {
       if (!info.isHost) throw new Error("Only your lobby’s host can invite.");
       if (info.players >= MAX_PLAYERS) throw new Error(`Your lobby is full — ${MAX_PLAYERS} tanks max.`);
       const fr = brother(args.userId);
-      if (!inGame(fr.prof)) throw new Error(`${nameOf(fr)} isn't in Tank Brawl right now.`);
-      if (fr.prof.dnd) throw new Error(`${nameOf(fr)} has Do Not Disturb on.`);
-      await f.set(f.ref(f.db, `users/${String(args.userId)}/invites/${me}`), { code: info.code, at: serverNow() });
-      return {};
+      const to = memberOf(args.userId);
+      if (lobbyNow?.members?.some((m) => String(m.userId) === String(args.userId))) throw new Error(`${nameOf(fr)} is already in your lobby.`);
+      if (fr.prof?.dnd) throw new Error(`${nameOf(fr)} has Do Not Disturb on.`);
+      // The invite is a message from me (the function writes the exact
+      // text): anyone can get it — here, in another game, or offline.
+      const now = Date.now();
+      while (sendTimes.length && now - sendTimes[0] > 10000) sendTimes.shift();
+      if (sendTimes.length >= 6) throw new Error("Slow down a little");
+      sendTimes.push(now);
+      const r = await messages("invite", { to, online: onlineNow(fr) });
+      if (r.msg?.id != null) fr.lastId = Math.max(fr.lastId ?? 0, r.msg.id);
+      return { msg: r.msg };
     }
     case "lobby.kick": {
       const info = lobbyInfo();
@@ -450,6 +473,9 @@ function tick() {
 
 function connectOverlay() {
   if (!O() || !me) return;
+  // Esc in the pinned chat: the keyboard goes back to the game (its keys
+  // are read on window, so nothing focused is what it wants).
+  O().focusGame = () => { try { document.activeElement?.blur?.(); } catch (e) { /* fine */ } };
   O().connect({
     rpc,
     me: meObj(),
@@ -457,12 +483,13 @@ function connectOverlay() {
     lobby: lobbyNow,
     gameName: GAME_NAME,
     actions: {
+      // (also the Play button on an invite: the host who sent it)
       join: async (friend) => {
-        const code = friends.get(String(friend.id))?.prof?.lobby;
-        await joinFriendLobby(code);
+        const p = friends.get(String(friend.id))?.prof;
+        if (!p?.lobby || !inGame(p)) throw new Error("That lobby is closed.");
+        await joinFriendLobby(p.lobby);
         O()?.close();
       },
-      lobbyNote: "They'll get a pop-up to join.",
       lobbies: true,
     },
   });
